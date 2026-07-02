@@ -421,8 +421,9 @@ describe("inspect (topology)", () => {
 
     const spec: GraphSpec = r.inspect();
     expect(spec.entry).toBe("check");
-    // Nodes are sorted for stable output and exclude START/END.
-    expect(spec.nodes).toEqual(["approve", "check"]);
+    // Nodes are sorted for stable output and exclude START/END; the
+    // interrupt-gated node carries the interrupt flag.
+    expect(spec.nodes).toEqual([{ name: "approve", interrupt: true }, { name: "check" }]);
     // Static edges include the synthetic START -> entry edge, sorted by source.
     expect(spec.edges).toEqual([
       { from: START, to: "check" },

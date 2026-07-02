@@ -10,7 +10,7 @@
  * or fold the events into a single Response via {@code collectStream}.
  */
 
-import { APIError, type Event, EventType } from "@galdor/core/provider";
+import { APIError, type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
 import { type Message, Role, type StopReason, thinkingPart, type Usage } from "@galdor/core/schema";
 import { type GenerateResponse, normalizeFinishReason, synthToolID, usageFromWire } from "./convert.ts";
 import { classifyStreamError, normalizeHTTPError } from "./errors.ts";
@@ -58,13 +58,14 @@ export async function* streamGenerateContent(
   headers: Record<string, string>,
   body: GenerateRequest,
   signal: AbortSignal | undefined,
+  timeoutMs = 0,
 ): AsyncGenerator<Event> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { ...headers, accept: "text/event-stream" },
-    body: JSON.stringify(body),
-    ...(signal ? { signal } : {}),
-  });
+  const res = await fetchWithHeaderTimeout(
+    url,
+    { method: "POST", headers: { ...headers, accept: "text/event-stream" }, body: JSON.stringify(body) },
+    timeoutMs,
+    signal,
+  );
   if (Math.floor(res.status / 100) !== 2) throw await normalizeHTTPError(res);
   if (!res.body) throw new Error("google: streaming response had no body");
 

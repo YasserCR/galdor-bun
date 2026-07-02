@@ -1,6 +1,6 @@
 {
   "name": "@galdor/provider-anthropic",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Anthropic (Claude Messages API) provider adapter for galdor-bun.",
   "author": {

@@ -10,7 +10,7 @@
  * fold it back into a single Response with `collectStream`.
  */
 
-import { type Event, EventType } from "@galdor/core/provider";
+import { type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
 import { ContentType, type Message, Role, type StopReason, type Usage } from "@galdor/core/schema";
 import { classifyStreamError, normalizeHTTPError } from "./errors.ts";
 import type { MessageRequest } from "./convert.ts";
@@ -85,7 +85,11 @@ function reasoningMessage(r: Reasoning): Message | undefined {
   };
 }
 
-/** Coerce a raw Anthropic stop-reason string to a known {@link StopReason}, defaulting to `end_turn`. */
+/**
+ * Map a raw Anthropic stop-reason string to a {@link StopReason}. Known reasons
+ * map to themselves; empty and unknown values pass through unchanged (matching
+ * the non-streaming path) rather than being coerced to `end_turn`.
+ */
 function normalizeStopReason(s: string | undefined): StopReason {
   switch (s) {
     case "end_turn":
@@ -95,7 +99,7 @@ function normalizeStopReason(s: string | undefined): StopReason {
     case "refusal":
       return s;
     default:
-      return "end_turn";
+      return (s ?? "") as StopReason;
   }
 }
 
@@ -125,13 +129,14 @@ export async function* streamMessages(
   headers: Record<string, string>,
   body: MessageRequest,
   signal: AbortSignal | undefined,
+  timeoutMs = 0,
 ): AsyncGenerator<Event> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { ...headers, accept: "text/event-stream" },
-    body: JSON.stringify(body),
-    ...(signal ? { signal } : {}),
-  });
+  const res = await fetchWithHeaderTimeout(
+    url,
+    { method: "POST", headers: { ...headers, accept: "text/event-stream" }, body: JSON.stringify(body) },
+    timeoutMs,
+    signal,
+  );
   if (Math.floor(res.status / 100) !== 2) throw await normalizeHTTPError(res);
   if (!res.body) throw new Error("anthropic: streaming response had no body");
 
@@ -141,7 +146,9 @@ export async function* streamMessages(
   const usage = emptyUsage();
   const reasoning: Reasoning = { thinking: "", signature: "" };
   let model = "";
-  let stopReason: StopReason = "end_turn";
+  // Empty until a message_delta reports one; passed through as-is, matching the
+  // oracle (a stream that ends without a stop_reason emits an empty reason).
+  let stopReason = "" as StopReason;
 
   const decoder = new TextDecoder();
   let buffer = "";
@@ -240,6 +247,9 @@ function* handleEvent(
     case "message_delta": {
       if (ev.delta?.stop_reason) setStop(normalizeStopReason(ev.delta.stop_reason));
       if (ev.usage?.output_tokens) state.usage.outputTokens = ev.usage.output_tokens;
+      // Anthropic can also report input_tokens here (not just at message_start);
+      // track the latest so the terminal event carries them, matching the oracle.
+      if (ev.usage?.input_tokens) state.usage.inputTokens = ev.usage.input_tokens;
       foldCacheUsage(state.usage, ev.usage);
       break;
     }

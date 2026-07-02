@@ -26,9 +26,10 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { isIP } from "node:net";
 import { END, type GraphSpec, START } from "@galdor/core/graph";
 import type { Message } from "@galdor/core/schema";
-import { runDuration, runStatus, type Span, spanDuration, Store } from "@galdor/core/store";
+import { runDuration, type RunSummary, runStatus, type Span, spanDuration, Store } from "@galdor/core/store";
 
 /** `true` when running on the Bun runtime; `false` under Node (or any other host). */
 const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
@@ -104,6 +105,12 @@ export interface DashboardOptions {
   hostname?: string;
   /** Listen port. Defaults to `7777`; pass `0` to bind an ephemeral port. */
   port?: number;
+  /**
+   * Extra `Host`-header hostnames to accept beyond localhost and IP literals
+   * (DNS-rebinding guard). Set only when serving behind a trusted proxy under a
+   * custom DNS name. See {@link HandlerOptions.allowedHosts}.
+   */
+  allowedHosts?: string[];
 }
 
 /** Convert a nanosecond count to whole milliseconds. */
@@ -129,6 +136,91 @@ function svg(body: string): Response {
   return new Response(body, { headers: { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "no-cache" } });
 }
 
+// ── request guards (caps, limits, host allowlist) ────────────────────────────────
+
+/**
+ * Body-size cap for `POST /api/graph/svg`. A spec larger than this is almost
+ * certainly an attempt to amplify a small POST into a multi-megabyte SVG
+ * buffered in memory, so it is rejected before decoding.
+ */
+const MAX_GRAPH_SVG_BODY = 1 << 20; // 1 MiB
+/**
+ * Node-count cap for a rendered graph. The SVG grows with the node count, so
+ * this bounds peak render memory even for a body that fits under
+ * {@link MAX_GRAPH_SVG_BODY}.
+ */
+const MAX_GRAPH_NODES = 2000;
+/** Floor applied to the SSE poll cadence so a caller can't drive a hot loop against SQLite. */
+const MIN_STREAM_INTERVAL_MS = 100;
+
+/**
+ * DNS-rebinding protection. A rebinding attack relies on a domain name (which
+ * the attacker can re-point at `127.0.0.1`) in the `Host` header, so only
+ * `localhost`, IP literals (which can't be rebound) and explicitly allowed
+ * hostnames are accepted. A bare/absent host is treated as loopback.
+ *
+ * @param hostname - The request URL hostname (IPv6 arrives bracketed).
+ * @param allowed - Extra hostnames to accept beyond localhost/IP literals.
+ */
+function hostAllowed(hostname: string, allowed: Set<string>): boolean {
+  let host = hostname;
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1); // unwrap IPv6 literal
+  if (host === "" || host === "localhost") return true;
+  if (isIP(host) !== 0) return true;
+  return allowed.has(host);
+}
+
+/** Parse a `?limit`, clamping to `1..500`; blank/invalid falls back to `fallback`. */
+function parseLimit(raw: string | null, fallback: number): number {
+  if (!raw || !/^-?\d+$/.test(raw.trim())) return fallback;
+  const n = Number.parseInt(raw, 10);
+  if (n <= 0) return fallback;
+  return n > 500 ? 500 : n;
+}
+
+/** Parse a Go-style duration (`500ms`, `2s`, `1us`) to milliseconds, or `undefined`. */
+function parseDurationMs(raw: string): number | undefined {
+  const m = raw.trim().match(/^(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)$/);
+  if (!m) return undefined;
+  const factor: Record<string, number> = { ns: 1e-6, us: 1e-3, "µs": 1e-3, ms: 1, s: 1000, m: 60000, h: 3600000 };
+  return Number(m[1]) * factor[m[2]!]!;
+}
+
+/**
+ * Parse the SSE `?interval`: a Go-style duration or a plain millisecond count,
+ * defaulting to `fallbackMs` and floored at {@link MIN_STREAM_INTERVAL_MS}.
+ */
+function parseInterval(raw: string | null, fallbackMs: number): number {
+  let ms = fallbackMs;
+  if (raw) {
+    const dur = parseDurationMs(raw);
+    if (dur !== undefined && dur > 0) {
+      ms = dur;
+    } else {
+      const n = Number.parseInt(raw, 10);
+      if (Number.isFinite(n) && n > 0) ms = n;
+    }
+  }
+  return ms < MIN_STREAM_INTERVAL_MS ? MIN_STREAM_INTERVAL_MS : ms;
+}
+
+/** Parse the test-only `_max-iterations` bound; `0` (the default) means run until the client leaves. */
+function parseMaxIters(raw: string | null): number {
+  if (!raw || !/^-?\d+$/.test(raw.trim())) return 0;
+  return Number.parseInt(raw, 10);
+}
+
+/** Options for {@link createHandler}. */
+export interface HandlerOptions {
+  /**
+   * Extra `Host`-header hostnames to accept beyond localhost and IP literals.
+   * Set this only when fronting the dashboard with a custom DNS name behind a
+   * trusted proxy; by default a domain-name Host is rejected as a
+   * DNS-rebinding attempt.
+   */
+  allowedHosts?: string[];
+}
+
 /**
  * Build the dashboard request handler bound to a span store.
  *
@@ -137,23 +229,39 @@ function svg(body: string): Response {
  * unmatched path. Use it directly when embedding the dashboard in an existing
  * server, or let {@link startDashboard} wire it into {@link Bun.serve} for you.
  *
+ * Requests whose `Host` header is a domain name (rather than `localhost` or an
+ * IP literal) are rejected with `403` as a DNS-rebinding guard; extend the
+ * allowlist via {@link HandlerOptions.allowedHosts}.
+ *
  * @param store - The {@link Store} whose runs and spans are served.
+ * @param opts - Optional {@link HandlerOptions}.
  * @returns A fetch handler that maps a {@link Request} to a {@link Response}.
  * @example
  * ```ts
  * const handler = createHandler(Store.openExisting("spans.db"));
- * const res = handler(new Request("http://x/api/runs"));
+ * const res = handler(new Request("http://127.0.0.1/api/runs"));
  * ```
  */
-export function createHandler(store: Store): (req: Request) => Response {
-  return (req: Request): Response => {
+export function createHandler(store: Store, opts: HandlerOptions = {}): (req: Request) => Response | Promise<Response> {
+  const allowedHosts = new Set(opts.allowedHosts ?? []);
+  return (req: Request): Response | Promise<Response> => {
     const url = new URL(req.url);
     const path = url.pathname;
 
-    if (path === "/") return html(runListPage(store));
-    if (path === "/api/runs") return json(runListJSON(store));
+    // DNS-rebinding guard: reject any Host that isn't loopback / an IP literal.
+    if (!hostAllowed(url.hostname, allowedHosts)) return new Response("forbidden host", { status: 403 });
+
+    // Health check for liveness probes.
+    if (path === "/healthz") return new Response("ok", { headers: { "content-type": "text/plain" } });
+
+    // Render an arbitrary client-supplied graph spec to SVG (not tied to a run).
+    if (path === "/api/graph/svg" && req.method === "POST") return renderPostedGraphSVG(req, url);
+
+    if (path === "/") return html(runListPage(store, parseLimit(url.searchParams.get("limit"), 50)));
+    if (path === "/graph") return html(graphExplorerPage(store, url));
+    if (path === "/api/runs") return json(runListJSON(store, parseLimit(url.searchParams.get("limit"), 50)));
     if (path === "/api/orphans") return json({ orphans: store.orphanSpanCount() });
-    if (path === "/events") return sseLiveTail(store);
+    if (path === "/events") return sseLiveTail(store, url);
 
     let m = path.match(/^\/api\/runs\/([^/]+)\/spans\/([^/]+)$/);
     if (m) {
@@ -162,7 +270,12 @@ export function createHandler(store: Store): (req: Request) => Response {
     }
 
     m = path.match(/^\/api\/runs\/([^/]+)\/spans$/);
-    if (m) return json(spansJSON(store, decodeURIComponent(m[1]!)));
+    if (m) {
+      const runId = decodeURIComponent(m[1]!);
+      const spans = store.spansForRun(runId);
+      if (spans.length === 0) return json({ error: `run ${runId} not found` }, 404);
+      return json(spans.map(spanJSON));
+    }
 
     m = path.match(/^\/api\/runs\/([^/]+)\/graph\/model$/);
     if (m) {
@@ -189,13 +302,25 @@ export function createHandler(store: Store): (req: Request) => Response {
     }
 
     m = path.match(/^\/runs\/([^/]+)\/spans\/([^/]+)$/);
-    if (m) return html(spanDetailPage(store, decodeURIComponent(m[1]!), decodeURIComponent(m[2]!)));
+    if (m) {
+      const runId = decodeURIComponent(m[1]!), spanId = decodeURIComponent(m[2]!);
+      const found = findSpan(store, runId, spanId);
+      return html(spanDetailPage(store, runId, spanId), found ? 200 : 404);
+    }
 
     m = path.match(/^\/runs\/([^/]+)\/steps$/);
-    if (m) return html(stepsPage(store, decodeURIComponent(m[1]!)));
+    if (m) {
+      const runId = decodeURIComponent(m[1]!);
+      const exists = store.spansForRun(runId).length > 0;
+      return html(stepsPage(store, runId), exists ? 200 : 404);
+    }
 
     m = path.match(/^\/runs\/([^/]+)$/);
-    if (m) return html(runDetailPage(store, decodeURIComponent(m[1]!)));
+    if (m) {
+      const runId = decodeURIComponent(m[1]!);
+      const exists = store.spansForRun(runId).length > 0;
+      return html(runDetailPage(store, runId), exists ? 200 : 404);
+    }
 
     return new Response("not found", { status: 404 });
   };
@@ -290,21 +415,27 @@ export function startDashboard(opts: DashboardOptions = {}): DashboardServer {
  * Open responses are tracked so {@link DashboardServer.stop | stop} can tear
  * down live SSE streams and let the listener close.
  */
-function startNodeDashboard(handler: (req: Request) => Response, hostname: string, port: number): DashboardServer {
+function startNodeDashboard(
+  handler: (req: Request) => Response | Promise<Response>,
+  hostname: string,
+  port: number,
+): DashboardServer {
   const active = new Set<ServerResponse>();
 
   const server = createServer((req, res) => {
     active.add(res);
     res.on("close", () => active.delete(res));
-    let webRes: Response;
-    try {
-      webRes = handler(toWebRequest(req, hostname, boundPort()));
-    } catch (e) {
-      res.writeHead(500, { "content-type": "text/plain" });
-      res.end((e as Error).message);
-      return;
-    }
-    void writeWebResponse(res, webRes);
+    void (async () => {
+      let webRes: Response;
+      try {
+        webRes = await handler(toWebRequest(req, hostname, boundPort()));
+      } catch (e) {
+        res.writeHead(500, { "content-type": "text/plain" });
+        res.end((e as Error).message);
+        return;
+      }
+      await writeWebResponse(res, webRes);
+    })();
   });
   // node:http binds asynchronously: server.address() (and thus an ephemeral
   // port) is null until the "listening" event fires. Expose that as `ready`.
@@ -414,8 +545,8 @@ async function writeWebResponse(res: ServerResponse, webRes: Response): Promise<
 
 // ── JSON shaping ───────────────────────────────────────────────────────────────
 
-function runListJSON(store: Store) {
-  return store.listRuns(100).map((r) => ({
+function runSummaryJSON(r: RunSummary) {
+  return {
     runId: r.runId,
     traceId: r.traceId,
     startMs: nanosToMs(r.startTimeUnixNano),
@@ -423,7 +554,11 @@ function runListJSON(store: Store) {
     spanCount: r.spanCount,
     errorCount: r.errorCount,
     status: runStatus(r),
-  }));
+  };
+}
+
+function runListJSON(store: Store, limit = 100) {
+  return store.listRuns(limit).map(runSummaryJSON);
 }
 
 /** Parse the graph topology recorded for a run, or `undefined` when none exists. */
@@ -435,6 +570,89 @@ function graphSpec(store: Store, runId: string): GraphSpec | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Render an arbitrary {@link GraphSpec} POSTed in the request body to SVG. Lets
+ * tools preview a topology without first recording a run. Accepts either spec
+ * encoding (see {@link normalizeSpec}); `?theme=dark|light` selects colours.
+ */
+async function renderPostedGraphSVG(req: Request, url: URL): Promise<Response> {
+  const text = await req.text();
+  // Reject an oversized body before decoding — a spec this large is almost
+  // certainly an attempt to amplify a small POST into a multi-MB SVG.
+  if (byteLength(text) > MAX_GRAPH_SVG_BODY) {
+    return json({ error: "spec too large: body exceeds limit" }, 400);
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch (e) {
+    return json({ error: `invalid JSON body: ${(e as Error).message}` }, 400);
+  }
+  const spec = normalizeSpec(body);
+  if (!spec) return json({ error: "body is not a valid graph spec" }, 400);
+  // Cap the node count: the SVG grows with the node count, so this bounds peak
+  // render memory even for a body that fits under the byte cap.
+  if (spec.nodes.length > MAX_GRAPH_NODES) {
+    return json({ error: "spec too large: node count exceeds limit" }, 400);
+  }
+  const theme = url.searchParams.get("theme") === "dark" ? "dark" : "light";
+  return svg(graphSVG("(custom)", spec, [], { standalone: true, theme }));
+}
+
+/** Byte length of a UTF-8 string without allocating the full encoded buffer where possible. */
+function byteLength(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
+
+/**
+ * Standalone graph-explorer page: a run picker that links to each run's recorded
+ * topology, plus a textarea to paste an arbitrary spec and render it via
+ * `POST /api/graph/svg`.
+ */
+function graphExplorerPage(store: Store, url: URL): string {
+  const runs = store.listRuns(100).filter((r) => store.getGraphSpec(r.runId) !== "");
+  // ?run=<id> selects a run directly; default to the latest run with a topology.
+  let selected = url.searchParams.get("run") ?? "";
+  if (selected === "" && runs.length > 0) selected = runs[0]!.runId;
+  const options = runs.length === 0
+    ? `<li class="muted">(no runs with a recorded topology yet)</li>`
+    : runs.map((r) => {
+      const mark = r.runId === selected ? " ← selected" : "";
+      return `<li><a href="/graph?run=${enc(r.runId)}">${esc(r.runId)}</a>${mark} · <a href="/runs/${enc(r.runId)}">detail</a></li>`;
+    }).join("");
+  // Server-render the selected run's topology inline (clickable per-node SVG).
+  const theme = url.searchParams.get("theme") === "dark" ? "dark" : "light";
+  const spec = selected ? graphSpec(store, selected) : undefined;
+  const selectedSVG = spec
+    ? `<h2>topology for <code>${esc(selected)}</code></h2>${graphSVG(selected, spec, store.spansForRun(selected), { standalone: false, theme })}`
+    : selected
+      ? `<h2>topology for <code>${esc(selected)}</code></h2><p class="muted">no graph topology recorded for this run</p>`
+      : "";
+  const placeholder = esc('{ "entry": "a", "nodes": [{"name":"a"}], "edges": [], "conditional": [] }');
+  return shell(
+    "graph explorer",
+    `<h1>graph explorer</h1>
+    <h2>runs with a recorded topology</h2>
+    <ul class="runs-graph">${options}</ul>
+    ${selectedSVG}
+    <h2>render an arbitrary spec</h2>
+    <p class="subtle">Paste a graph spec and render it to SVG.</p>
+    <textarea id="spec" rows="8" style="width:100%;font-family:var(--mono);" placeholder="${placeholder}"></textarea>
+    <p><button id="render">render</button></p>
+    <div id="out"></div>
+    <script>
+    document.getElementById('render').addEventListener('click', async () => {
+      const out = document.getElementById('out');
+      try {
+        const res = await fetch('/api/graph/svg', { method: 'POST', headers: { 'content-type': 'application/json' }, body: document.getElementById('spec').value });
+        if (!res.ok) { out.textContent = 'error: ' + (await res.json()).error; return; }
+        out.innerHTML = await res.text();
+      } catch (e) { out.textContent = 'error: ' + e.message; }
+    });
+    </script>`,
+  );
 }
 
 /**
@@ -452,8 +670,15 @@ function normalizeSpec(v: unknown): GraphSpec | undefined {
 
   const rawNodes = Array.isArray(o.nodes) ? o.nodes : [];
   const nodes = rawNodes
-    .map((n) => (typeof n === "string" ? n : n && typeof (n as { name?: unknown }).name === "string" ? (n as { name: string }).name : ""))
-    .filter((n): n is string => n.length > 0);
+    .map((n): GraphSpec["nodes"][number] => {
+      if (typeof n === "string") return { name: n };
+      const obj = n as { name?: unknown; interrupt?: unknown };
+      if (obj && typeof obj.name === "string") {
+        return obj.interrupt ? { name: obj.name, interrupt: true } : { name: obj.name };
+      }
+      return { name: "" };
+    })
+    .filter((n) => n.name.length > 0);
 
   const rawEdges = Array.isArray(o.edges) ? o.edges : Array.isArray(o.static_edges) ? o.static_edges : [];
   const edges = rawEdges
@@ -509,19 +734,56 @@ function findSpan(store: Store, runId: string, spanId: string): Span | undefined
 
 // ── SSE live tail ───────────────────────────────────────────────────────────────
 
-function sseLiveTail(store: Store): Response {
+/**
+ * Server-Sent Events feed of run summaries as new spans land. Mirrors the
+ * oracle's `handleStreamRuns`:
+ *
+ *   event: run         data: <run summary JSON>   (one per newly-touched run)
+ *   event: heartbeat   data: <unix-ms int>        (every tick, keeps proxies open)
+ *
+ * A rowid cursor (seeded at the current max) means a freshly-connected client
+ * only receives runs touched *after* it connected — the existing runs are
+ * already in the static page render. `?interval` sets the cadence (Go-style
+ * duration or plain ms; floored at {@link MIN_STREAM_INTERVAL_MS}); the internal
+ * `?_max-iterations` bounds the loop for tests.
+ */
+function sseLiveTail(store: Store, url: URL): Response {
+  const interval = parseInterval(url.searchParams.get("interval"), 1000);
+  const maxIters = Number.parseInt(url.searchParams.get("_max-iterations") ?? "", 10);
   let timer: ReturnType<typeof setInterval> | undefined;
+  // Seed the cursor at the current max so historical runs aren't replayed.
+  let cursor = store.maxSpanRowid();
+  const emitted = new Map<string, bigint>(); // runId -> last emitted end time, dedups updates
+  let iter = 0;
+
   const stream = new ReadableStream({
     start(controller) {
-      const push = () => {
+      const send = (event: string, data: string) => controller.enqueue(`event: ${event}\ndata: ${data}\n\n`);
+      const tick = () => {
         try {
-          controller.enqueue(`event: runs\ndata: ${toJSON(runListJSON(store))}\n\n`);
+          iter++;
+          const { spans, cursor: next } = store.spansSince(cursor, 500);
+          cursor = next;
+          const touched = new Set(spans.map((s) => s.traceId));
+          if (touched.size > 0) {
+            for (const summary of store.listRuns(500)) {
+              if (!touched.has(summary.traceId)) continue;
+              const prev = emitted.get(summary.runId);
+              if (prev !== undefined && prev === summary.endTimeUnixNano) continue;
+              emitted.set(summary.runId, summary.endTimeUnixNano);
+              send("run", toJSON(runSummaryJSON(summary)));
+            }
+          }
+          send("heartbeat", String(Date.now()));
+          if (Number.isFinite(maxIters) && maxIters > 0 && iter >= maxIters) {
+            if (timer) clearInterval(timer);
+            controller.close();
+          }
         } catch {
           if (timer) clearInterval(timer);
         }
       };
-      push();
-      timer = setInterval(push, 2000);
+      timer = setInterval(tick, interval);
       timer.unref?.();
     },
     cancel() {
@@ -529,7 +791,12 @@ function sseLiveTail(store: Store): Response {
     },
   });
   return new Response(stream, {
-    headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
+    headers: {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    },
   });
 }
 
@@ -762,6 +1029,7 @@ td.num{font-variant-numeric:tabular-nums;}
 .graph .gnode:hover rect{stroke:var(--accent);}
 .graph .gnode.entry rect{stroke:var(--accent); fill:var(--accent-soft);}
 .graph .gnode.term rect{fill:var(--panel2); stroke:var(--slate);}
+.graph .gnode.interrupt rect{stroke:#d97706; fill:rgba(217,119,6,.16);}
 .graph .gnode.err rect{stroke:var(--err);}
 .graph .gnode-label{fill:var(--fg); font-size:12px; font-weight:600; text-anchor:middle;}
 .graph .gnode-sub{fill:var(--muted); font-size:10px; text-anchor:middle; font-family:var(--mono);}
@@ -843,8 +1111,8 @@ ${THEME_INIT}<title>${esc(title)} · galdor</title><style>${STYLE}</style></head
 
 // ── run list page ────────────────────────────────────────────────────────────────
 
-function runListPage(store: Store): string {
-  const runs = runListJSON(store);
+function runListPage(store: Store, limit = 100): string {
+  const runs = runListJSON(store, limit);
   const orphans = store.orphanSpanCount();
   const banner = orphans > 0
     ? `<div class="banner">⚠ ${orphans} span(s) carry no run id and won't appear below — instrument through @galdor/core/observability so every span lands in a run.</div>`
@@ -863,9 +1131,12 @@ function row(r){
     '<td class="num">'+r.spanCount+'</td><td class="num">'+dur+'</td><td class="muted">'+t+'</td></tr>';
 }
 var es=new EventSource('/events');
-es.addEventListener('runs',function(e){
-  var runs=JSON.parse(e.data); if(!runs.length) return;
-  document.querySelector('tbody').innerHTML=runs.map(row).join('');
+es.addEventListener('run',function(e){
+  var r=JSON.parse(e.data); var tb=document.querySelector('tbody');
+  var existing=document.getElementById('run-'+r.runId);
+  var tmp=document.createElement('tbody'); tmp.innerHTML=row(r);
+  var tr=tmp.firstElementChild; tr.id='run-'+r.runId;
+  if(existing) existing.replaceWith(tr); else tb.insertBefore(tr, tb.firstChild);
 });
 </script>`;
 
@@ -1067,6 +1338,7 @@ function nodeStat(spans: Span[], nodeName: string): NodeStat | undefined {
 
 function graphPanel(runId: string, spec: GraphSpec, spans: Span[]): string {
   const api = `<span class="count" style="margin-left:auto;font-size:12px">
+    API:
     <a href="/api/runs/${enc(runId)}/graph/model">JSON</a> ·
     <a href="/api/runs/${enc(runId)}/graph/svg">SVG</a> ·
     <a href="/api/runs/${enc(runId)}/graph">spec</a></span>`;
@@ -1084,9 +1356,14 @@ interface Edge {
   label: string;
 }
 
-/** Collect the full node set and flattened edge list (static + conditional) of a spec. */
-function collectGraph(spec: GraphSpec): { nodes: string[]; edges: Edge[] } {
-  const nodeSet = new Set<string>(spec.nodes);
+/** Collect the full node set, flattened edge list, and interrupt-gated node names of a spec. */
+function collectGraph(spec: GraphSpec): { nodes: string[]; edges: Edge[]; interrupt: Set<string> } {
+  const interrupt = new Set<string>();
+  const nodeSet = new Set<string>();
+  for (const n of spec.nodes) {
+    nodeSet.add(n.name);
+    if (n.interrupt) interrupt.add(n.name);
+  }
   const edges: Edge[] = [];
   for (const e of spec.edges) {
     nodeSet.add(e.from);
@@ -1102,7 +1379,7 @@ function collectGraph(spec: GraphSpec): { nodes: string[]; edges: Edge[] } {
       }
     }
   }
-  return { nodes: [...nodeSet], edges };
+  return { nodes: [...nodeSet], edges, interrupt };
 }
 
 /**
@@ -1111,7 +1388,7 @@ function collectGraph(spec: GraphSpec): { nodes: string[]; edges: Edge[] } {
  * from, exposed as plain JSON so it can be rendered or analysed elsewhere.
  */
 function graphModel(spec: GraphSpec, spans: Span[]) {
-  const { nodes, edges } = collectGraph(spec);
+  const { nodes, edges, interrupt } = collectGraph(spec);
   return {
     entry: spec.entry,
     nodes: nodes.map((n) => {
@@ -1120,6 +1397,7 @@ function graphModel(spec: GraphSpec, spans: Span[]) {
         name: n,
         role: n === START ? "start" : n === END ? "end" : "node",
         entry: n === spec.entry,
+        interrupt: interrupt.has(n),
         durationMs: stat ? Number(stat.dur) / 1e6 : null,
         status: stat ? stat.status : null,
       };
@@ -1138,7 +1416,7 @@ interface GraphSVGOptions {
 
 /** Render the recorded graph as a layered SVG with per-node run metrics. */
 function graphSVG(runId: string, spec: GraphSpec, spans: Span[], opts: GraphSVGOptions = {}): string {
-  const { nodes, edges } = collectGraph(spec);
+  const { nodes, edges, interrupt } = collectGraph(spec);
 
   // Longest-path layering (start sinks at layer 0). Iteration count bounds cycles.
   const layer = new Map<string, number>(nodes.map((n) => [n, 0]));
@@ -1205,6 +1483,7 @@ function graphSVG(runId: string, spec: GraphSpec, spans: Span[], opts: GraphSVGO
     const cls = ["gnode"];
     if (term) cls.push("term");
     if (entry) cls.push("entry");
+    if (interrupt.has(n)) cls.push("interrupt");
     if (stat?.status === "error") cls.push("err");
     const x = p.cx - p.w / 2;
     const y = p.cy - NODE_H / 2;
@@ -1245,6 +1524,7 @@ function graphStyleBlock(theme: "dark" | "light"): string {
 .graph .gnode rect{fill:${c.nodeFill};stroke:${c.nodeStroke};stroke-width:1.5;}
 .graph .gnode.term rect{fill:${c.termFill};stroke:${c.cond};}
 .graph .gnode.entry rect{stroke:${c.entryStroke};fill:${c.entryFill};}
+.graph .gnode.interrupt rect{stroke:#d97706;fill:${theme === "light" ? "#fef3c7" : "rgba(217,119,6,.16)"};}
 .graph .gnode.err rect{stroke:${c.err};}
 .graph .gnode-label{fill:${c.label};font-size:12px;font-weight:600;text-anchor:middle;}
 .graph .gnode-sub{fill:${c.sub};font-size:10px;text-anchor:middle;font-family:ui-monospace,Menlo,monospace;}
@@ -1255,7 +1535,15 @@ function graphStyleBlock(theme: "dark" | "light"): string {
 function topologyLists(spec: GraphSpec): string {
   const nodes = spec.nodes.length === 0
     ? `<li class="muted">(none)</li>`
-    : spec.nodes.map((n) => `<li>${esc(n)}${n === spec.entry ? ` <span class="subtle">(entry)</span>` : ""}</li>`).join("");
+    : spec.nodes
+        .map((n) => {
+          const tags = [
+            n.name === spec.entry ? ` <span class="subtle">(entry)</span>` : "",
+            n.interrupt ? ` <span class="subtle">(interrupt)</span>` : "",
+          ].join("");
+          return `<li>${esc(n.name)}${tags}</li>`;
+        })
+        .join("");
   const staticEdges = spec.edges.map((e) => `<li>${esc(nodeLabel(e.from))} → ${esc(nodeLabel(e.to))}</li>`).join("");
   const condEdges = spec.conditional
     .map((c) => {

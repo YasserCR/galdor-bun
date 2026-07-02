@@ -48,7 +48,7 @@ describe("schema helpers", () => {
     expect(isValidRole("wizard")).toBe(false);
   });
 
-  test("usageTotal sums all token buckets", () => {
+  test("usageTotal is input plus output (cache tokens are a subset of input)", () => {
     expect(
       usageTotal({
         inputTokens: 10,
@@ -56,7 +56,7 @@ describe("schema helpers", () => {
         cacheCreationTokens: 3,
         cacheReadTokens: 4,
       }),
-    ).toBe(37);
+    ).toBe(30);
   });
 
   test("ephemeralCache produces an ephemeral control", () => {

@@ -8,7 +8,7 @@
  * quirks of the wire format stay contained and never leak into application code.
  */
 
-import type { Request, Response, ToolChoice } from "@galdor/core/provider";
+import { InvalidRequestError, type Request, type Response, type ToolChoice } from "@galdor/core/provider";
 import {
   ContentType,
   type ContentPart,
@@ -22,6 +22,11 @@ import {
   thinkingPart,
   type Usage,
 } from "@galdor/core/schema";
+
+/** Build a typed invalid-request error for a request that cannot be lowered to the wire. */
+function invalidRequest(message: string): InvalidRequestError {
+  return new InvalidRequestError({ kind: "invalid_request", provider: "google", statusCode: 0, message });
+}
 
 // ── Wire types (Gemini JSON, camelCase) ──────────────────────────────────────
 
@@ -166,15 +171,15 @@ function toBase64(data: Uint8Array): string {
  */
 function imageToWire(img: ImageContent): WireBlob {
   if (img.data && img.data.length > 0) {
-    if (!img.media) throw new Error("google: inline image missing media (MIME type)");
+    if (!img.media) throw invalidRequest("google: inline image missing media (MIME type)");
     return { mimeType: img.media, data: toBase64(img.data) };
   }
   if (img.url && img.url !== "") {
-    throw new Error(
+    throw invalidRequest(
       "google: Gemini does not accept image URLs in inline content; fetch the bytes or upload via the File API",
     );
   }
-  throw new Error("google: image part with no data");
+  throw invalidRequest("google: image part with no data");
 }
 
 function partsToWire(parts: ContentPart[]): WirePart[] {
@@ -186,14 +191,14 @@ function partsToWire(parts: ContentPart[]): WirePart[] {
         out.push({ text: p.text });
         break;
       case ContentType.Image:
-        if (!p.image) throw new Error("google: image part with nil image");
+        if (!p.image) throw invalidRequest("google: image part with nil image");
         out.push({ inlineData: imageToWire(p.image) });
         break;
       case ContentType.Thinking:
         // Reasoning parts are model output, not input: never echo them back.
         continue;
       default:
-        throw new Error(`google: unsupported content type ${p.type}`);
+        throw invalidRequest(`google: unsupported content type ${p.type}`);
     }
   }
   return out;
@@ -295,7 +300,7 @@ function buildGenerationConfig(req: Request): WireGenerationCfg | undefined {
  * @throws {Error} When the model is empty, an image part is malformed, or a content type/role is unsupported.
  */
 export function buildRequest(req: Request): GenerateRequest {
-  if (req.model === "") throw new Error("google: model is required");
+  if (req.model === "") throw invalidRequest("google: model is required");
 
   const out: GenerateRequest = { contents: [] };
 
@@ -342,7 +347,7 @@ export function buildRequest(req: Request): GenerateRequest {
         break;
       }
       default:
-        throw new Error(`google: unknown role ${m.role}`);
+        throw invalidRequest(`google: unknown role ${m.role}`);
     }
   }
 

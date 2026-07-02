@@ -20,10 +20,12 @@ import {
   type Capabilities,
   classify,
   type Event,
+  fetchWithHeaderTimeout,
   type Provider,
   type Request,
   type Response,
   type RunContext,
+  validateRequest,
 } from "@galdor/core/provider";
 import { buildRequest, type GenerateResponse, responseFromWire } from "./convert.ts";
 import { normalizeHTTPError } from "./errors.ts";
@@ -41,6 +43,13 @@ export interface Config {
   baseURL?: string;
   /** Appended to the default user-agent when non-empty. */
   userAgent?: string;
+  /**
+   * Response-header timeout in milliseconds: abort if the server doesn't return
+   * headers in time. Streaming bodies are NOT cut off once headers arrive.
+   * Defaults to 60000 (60 s); `0` disables it. Also settable via
+   * `LLM_HTTP_TIMEOUT` through providerset.
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -66,6 +75,7 @@ export class GoogleProvider implements Provider {
   readonly #apiKey: string;
   readonly #baseURL: string;
   readonly #userAgent: string;
+  readonly #timeoutMs: number;
 
   /**
    * @param cfg - Provider configuration; {@code apiKey} is required.
@@ -76,6 +86,7 @@ export class GoogleProvider implements Provider {
     this.#apiKey = cfg.apiKey;
     this.#baseURL = (cfg.baseURL || DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.#userAgent = cfg.userAgent ?? "";
+    this.#timeoutMs = cfg.timeoutMs ?? 60_000;
   }
 
   /** @returns The stable provider identifier, {@code "google"}. */
@@ -126,13 +137,15 @@ export class GoogleProvider implements Provider {
    * @throws {APIError} On a non-2xx response, an undecodable body, or a prompt blocked by the safety filter.
    */
   async generate(req: Request, ctx?: RunContext): Promise<Response> {
+    const capErr = validateRequest(this.capabilities(), req);
+    if (capErr) throw capErr;
     const wire = buildRequest(req);
-    const res = await fetch(`${this.#baseURL}${modelPath(req.model, "generateContent")}`, {
-      method: "POST",
-      headers: this.#headers(),
-      body: JSON.stringify(wire),
-      ...(ctx?.signal ? { signal: ctx.signal } : {}),
-    });
+    const res = await fetchWithHeaderTimeout(
+      `${this.#baseURL}${modelPath(req.model, "generateContent")}`,
+      { method: "POST", headers: this.#headers(), body: JSON.stringify(wire) },
+      this.#timeoutMs,
+      ctx?.signal,
+    );
     if (Math.floor(res.status / 100) !== 2) throw await normalizeHTTPError(res);
 
     let body: GenerateResponse;
@@ -175,9 +188,11 @@ export class GoogleProvider implements Provider {
    * @throws {APIError} On a non-2xx response, an in-stream error frame, or a blocked prompt.
    */
   stream(req: Request, ctx?: RunContext): AsyncIterable<Event> {
+    const capErr = validateRequest(this.capabilities(), req);
+    if (capErr) throw capErr;
     const wire = buildRequest(req);
     const url = `${this.#baseURL}${modelPath(req.model, "streamGenerateContent")}?alt=sse`;
-    return streamGenerateContent(url, this.#headers(), wire, ctx?.signal);
+    return streamGenerateContent(url, this.#headers(), wire, ctx?.signal, this.#timeoutMs);
   }
 }
 
@@ -195,3 +210,4 @@ export function newGoogle(cfg: Config): GoogleProvider {
 }
 
 export { normalizeHTTPError } from "./errors.ts";
+export { type EmbedderConfig, GoogleEmbedder, newEmbedder } from "./embed.ts";

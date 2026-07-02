@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { messageText } from "@galdor/core/schema";
-import { collectStream, RateLimitError } from "@galdor/core/provider";
+import { collectStream, RateLimitError, UnsupportedError } from "@galdor/core/provider";
 import { newGoogle } from "./index.ts";
 
 let server: { stop(): void; url: string } | undefined;
@@ -85,6 +85,19 @@ describe("GoogleProvider.generate", () => {
       expect(e).toBeInstanceOf(RateLimitError);
       expect((e as RateLimitError).retryAfter).toBe(7);
     }
+  });
+
+  test("pre-flight rejects cache-control hints instead of silently ignoring them", async () => {
+    // This adapter does not wire cache hints into a CachedContent resource, so a
+    // request carrying cacheControl must surface as "unsupported" (the oracle's
+    // behavior) rather than be silently ignored.
+    const p = newGoogle({ apiKey: "AIza-test", baseURL: "http://127.0.0.1:1" });
+    await expect(
+      p.generate({
+        model: "gemini-2.5-flash",
+        messages: [{ role: "user", content: [{ type: "text", text: "x" }], cacheControl: { type: "ephemeral" } }],
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedError);
   });
 });
 

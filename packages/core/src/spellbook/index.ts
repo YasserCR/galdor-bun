@@ -8,13 +8,13 @@
  * registry uses themed naming ("spell", "book"); the constructors stay unthemed
  * so application code can adopt them without buying into the theme.
  *
- * Templating model — IMPORTANT: {@link render} deliberately performs a SIMPLE
- * single-pass token substitution rather than implementing a full templating
- * engine. It replaces `{{key}}`, `{{ key }}` and `{{.key}}` with
- * `String(data[key])`. There are no pipelines, functions, conditionals, ranges,
- * or nested field paths. An unknown key throws rather than rendering an empty
- * string, so a typo'd template fails loudly. Anything that is not a bare
- * `{{ identifier }}` token is left verbatim.
+ * Templating model — {@link render} supports field references (`{{name}}`,
+ * `{{.name}}`, dotted paths `{{.a.b}}`, and `{{.}}`), conditionals
+ * (`{{if .x}}…{{else}}…{{end}}`), ranges (`{{range .items}}…{{end}}`, which
+ * re-bind `.` to each element), and pipelines that flow a value through
+ * functions (`{{.name | upper}}`, `{{.x | default "n/a"}}`). An unknown field
+ * throws rather than rendering an empty string, so a typo'd template fails
+ * loudly.
  *
  * @example
  * ```ts
@@ -57,37 +57,225 @@ export interface Spell {
 export type TemplateData = Record<string, unknown>;
 
 /**
- * Matches a single substitution token: `{{ name }}`, `{{name}}`, or `{{.name}}`.
- * The optional leading dot is accepted as a convenience for templates that
- * prefix field names with a dot; the captured key is the identifier without it.
+ * A template function usable in a pipeline. The piped value arrives as the first
+ * argument, followed by any literal/path arguments written after the function
+ * name: `{{ .x | fn "arg" 2 }}` calls `fn(x, "arg", 2)`.
  */
-const TOKEN = /\{\{\s*\.?([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+export type TemplateFunc = (value: unknown, ...args: unknown[]) => unknown;
+
+/** Built-in pipeline functions available to every template. */
+const BUILTIN_FUNCS: Record<string, TemplateFunc> = {
+  upper: (v) => String(v).toUpperCase(),
+  lower: (v) => String(v).toLowerCase(),
+  trim: (v) => String(v).trim(),
+  len: (v) => (Array.isArray(v) || typeof v === "string" ? v.length : v && typeof v === "object" ? Object.keys(v).length : 0),
+  // default(value, fallback): the fallback when the value is empty/absent.
+  default: (v, fallback) => (truthy(v) ? v : fallback),
+};
 
 /**
- * Render a spell's template against `data` using simple token substitution.
+ * Render a spell's template against `data`.
  *
- * Replaces each `{{key}}` / `{{ key }}` / `{{.key}}` token with
- * `String(data[key])`. Text with no tokens is returned verbatim. See the module
- * doc for the templating model and its intentional limitations.
+ * Supported constructs:
+ *
+ *  - **Fields / paths** — `{{name}}`, `{{.name}}`, `{{.a.b.c}}` (dotted paths
+ *    navigate nested objects), and `{{.}}` for the current value.
+ *  - **Conditionals** — `{{if .x}}…{{else}}…{{end}}` (empty string, `0`,
+ *    `false`, `null`/`undefined`, and empty arrays/objects are falsey).
+ *  - **Ranges** — `{{range .items}}…{{end}}` re-binds `.` to each element of an
+ *    array (or each value of an object).
+ *  - **Pipelines** — `{{ .name | upper }}`, `{{ .x | default "n/a" }}`: the value
+ *    flows left-to-right through functions, each receiving it as its first
+ *    argument. Built-ins: `upper`, `lower`, `trim`, `len`, `default`; extend or
+ *    override them via the `funcs` argument.
+ *
+ * A referenced field that is absent throws (missingkey=error).
  *
  * @param spell - The spell whose `template` is rendered.
- * @param data - Lookup table mapping token names to values; each value is coerced
- * with `String(...)`. Defaults to an empty object.
- * @returns The template with every token replaced by its stringified value.
- * @throws Error if a token references a key absent from `data`.
+ * @param data - The root data context. Defaults to an empty object.
+ * @param funcs - Extra pipeline functions, merged over the built-ins.
+ * @returns The rendered string.
+ * @throws Error on a missing field, an unknown function, or a malformed template.
  * @example
  * ```ts
- * render({ name: "t", version: "v1", template: "Hi {{name}}" }, { name: "Ada" });
- * // "Hi Ada"
+ * render({ name: "t", version: "v1", template: "Hi {{.name | upper}}" }, { name: "ada" });
+ * // "Hi ADA"
  * ```
  */
-export function render(spell: Spell, data: TemplateData = {}): string {
-  return spell.template.replace(TOKEN, (_match, key: string) => {
-    if (!Object.prototype.hasOwnProperty.call(data, key)) {
-      throw new Error(`spellbook: render ${JSON.stringify(spell.name)}: missing key ${JSON.stringify(key)}`);
+export function render(spell: Spell, data: TemplateData = {}, funcs: Record<string, TemplateFunc> = {}): string {
+  const where = (msg: string): Error => new Error(`spellbook: render ${JSON.stringify(spell.name)}: ${msg}`);
+  const allFuncs = { ...BUILTIN_FUNCS, ...funcs };
+  const nodes = parseTemplate(spell.template, where);
+  return evalNodes(nodes, data, allFuncs, where);
+}
+
+/** A parsed template node. The `expr` is a raw pipeline, evaluated at render time. */
+type TplNode =
+  | { kind: "text"; text: string }
+  | { kind: "field"; expr: string }
+  | { kind: "if"; expr: string; then: TplNode[]; else: TplNode[] }
+  | { kind: "range"; expr: string; body: TplNode[] };
+
+/** Parse a template string into a node tree. */
+function parseTemplate(tpl: string, where: (m: string) => Error): TplNode[] {
+  // Tokenize into text and {{action}} segments.
+  const tokens: Array<{ text: string } | { action: string }> = [];
+  const re = /\{\{(.*?)\}\}/gs;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(tpl)) !== null) {
+    if (m.index > last) tokens.push({ text: tpl.slice(last, m.index) });
+    tokens.push({ action: m[1]!.trim() });
+    last = re.lastIndex;
+  }
+  if (last < tpl.length) tokens.push({ text: tpl.slice(last) });
+
+  let pos = 0;
+  // Parse a sequence of nodes until a terminator action (else/end) or EOF.
+  const parseSeq = (stoppers: string[]): { nodes: TplNode[]; stopper: string | null } => {
+    const nodes: TplNode[] = [];
+    while (pos < tokens.length) {
+      const tok = tokens[pos]!;
+      if ("text" in tok) {
+        nodes.push({ kind: "text", text: tok.text });
+        pos++;
+        continue;
+      }
+      const action = tok.action;
+      const verb = action.split(/\s+/)[0]!;
+      if (stoppers.includes(verb)) {
+        pos++; // consume the stopper ({{else}} / {{end}}) so the caller resumes after it
+        return { nodes, stopper: verb };
+      }
+      pos++;
+      if (verb === "if") {
+        const expr = action.slice(2).trim();
+        const thenBranch = parseSeq(["else", "end"]);
+        let elseBranch: TplNode[] = [];
+        if (thenBranch.stopper === "else") {
+          const e = parseSeq(["end"]);
+          if (e.stopper !== "end") throw where("unterminated {{if}} (missing {{end}})");
+          elseBranch = e.nodes;
+        } else if (thenBranch.stopper !== "end") {
+          throw where("unterminated {{if}} (missing {{end}})");
+        }
+        nodes.push({ kind: "if", expr, then: thenBranch.nodes, else: elseBranch });
+      } else if (verb === "range") {
+        const expr = action.slice(5).trim();
+        const body = parseSeq(["end"]);
+        if (body.stopper !== "end") throw where("unterminated {{range}} (missing {{end}})");
+        nodes.push({ kind: "range", expr, body: body.nodes });
+      } else {
+        nodes.push({ kind: "field", expr: action });
+      }
     }
-    return String(data[key]);
-  });
+    return { nodes, stopper: null };
+  };
+
+  const top = parseSeq([]);
+  return top.nodes;
+}
+
+/** Resolve a dotted-path term (`.a.b`, a bare `.`, or `name`) from the current dot. */
+function resolvePath(term: string, dot: unknown, where: (m: string) => Error): unknown {
+  const e = term.trim();
+  if (e === "." || e === "") return dot;
+  const body = e.startsWith(".") ? e.slice(1) : e;
+  let cur = dot;
+  for (const key of body.split(".")) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw where(`invalid field path ${JSON.stringify(term)}`);
+    if (cur === null || cur === undefined || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, key)) {
+      throw where(`missing key ${JSON.stringify(key)}`);
+    }
+    cur = (cur as Record<string, unknown>)[key];
+  }
+  return cur;
+}
+
+/** Evaluate a pipeline expression: a path term piped through zero or more functions. */
+function evalExpr(expr: string, dot: unknown, funcs: Record<string, TemplateFunc>, where: (m: string) => Error): unknown {
+  const stages = splitTopLevel(expr, "|").map((s) => s.trim());
+  let value = resolvePath(stages[0]!, dot, where);
+  for (let i = 1; i < stages.length; i++) {
+    const argv = splitTopLevel(stages[i]!, " ").filter((s) => s.trim() !== "");
+    const name = argv[0]!;
+    const fn = funcs[name];
+    if (!fn) throw where(`unknown function ${JSON.stringify(name)}`);
+    const args = argv.slice(1).map((a) => literalOrPath(a, dot, where));
+    value = fn(value, ...args);
+  }
+  return value;
+}
+
+/** Parse a function argument: a quoted string, number, boolean, or a path term. */
+function literalOrPath(tok: string, dot: unknown, where: (m: string) => Error): unknown {
+  const t = tok.trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) return t.slice(1, -1);
+  if (t === "true") return true;
+  if (t === "false") return false;
+  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  return resolvePath(t, dot, where);
+}
+
+/** Split `s` on `sep`, ignoring separators inside single/double quotes. */
+function splitTopLevel(s: string, sep: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quote = "";
+  for (const ch of s) {
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === sep) {
+      out.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+/** Truthiness: "", 0, false, null/undefined, empty array/object are falsey. */
+function truthy(v: unknown): boolean {
+  if (v === null || v === undefined || v === false || v === "" || v === 0) return false;
+  if (Array.isArray(v)) return v.length > 0;
+  if (typeof v === "object") return Object.keys(v as object).length > 0;
+  return true;
+}
+
+/** Evaluate a node sequence against the current dot. */
+function evalNodes(nodes: TplNode[], dot: unknown, funcs: Record<string, TemplateFunc>, where: (m: string) => Error): string {
+  let out = "";
+  for (const n of nodes) {
+    switch (n.kind) {
+      case "text":
+        out += n.text;
+        break;
+      case "field":
+        out += String(evalExpr(n.expr, dot, funcs, where));
+        break;
+      case "if":
+        out += truthy(evalExpr(n.expr, dot, funcs, where))
+          ? evalNodes(n.then, dot, funcs, where)
+          : evalNodes(n.else, dot, funcs, where);
+        break;
+      case "range": {
+        const v = evalExpr(n.expr, dot, funcs, where);
+        if (Array.isArray(v)) {
+          for (const item of v) out += evalNodes(n.body, item, funcs, where);
+        } else if (v && typeof v === "object") {
+          for (const item of Object.values(v as Record<string, unknown>)) out += evalNodes(n.body, item, funcs, where);
+        }
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 /**

@@ -299,13 +299,16 @@ export interface Usage {
 }
 
 /**
- * Sum every token bucket in a {@link Usage} record.
+ * Total tokens billed for a response: input plus output.
+ *
+ * Cache creation and cache read tokens are already a subset of the input
+ * tokens, so they are deliberately not added again here.
  *
  * @param u - The usage record to total.
- * @returns The combined input, output, and cache token count.
+ * @returns The combined input and output token count.
  */
 export function usageTotal(u: Usage): number {
-  return u.inputTokens + u.outputTokens + u.cacheCreationTokens + u.cacheReadTokens;
+  return u.inputTokens + u.outputTokens;
 }
 
 /**
@@ -322,3 +325,6 @@ export const StopReason = {
 } as const;
 /** Union of the valid stop-reason string values. */
 export type StopReason = (typeof StopReason)[keyof typeof StopReason];
+
+export { BadOutputError, type BadOutputErrorArgs } from "./errors.ts";
+export { capRaw, extractStructured, looksLikeJSONStart, parseJSON, stripCodeFence } from "./parse_json.ts";

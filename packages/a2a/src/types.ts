@@ -7,11 +7,12 @@
  * subclasses ({@link A2AError}, {@link RPCError}).
  *
  * Scope notes for this implementation:
- *   - {@link TaskState} is the four-value pending|running|completed|failed
- *     lifecycle.
- *   - {@link TaskStatus} exposes an optional terminal `result` plus
- *     `errorCode`/`errorMessage` for failures.
- *   - A task's full message log lives in {@link Task.messages}.
+ *   - {@link TaskState} is the A2A-spec six-value lifecycle:
+ *     submitted | working | input-required | completed | failed | canceled.
+ *   - {@link TaskStatus} carries the state plus an optional status `message`
+ *     (e.g. an input-required prompt or a failure message) and a `timestamp`.
+ *   - A task's full message log lives in {@link Task.history}; non-message
+ *     outputs live in {@link Task.artifacts}.
  */
 
 /**
@@ -100,17 +101,35 @@ export interface TaskMessage {
   parts: Part[];
 }
 
-/** TaskState is the discrete lifecycle state of a task. */
-export type TaskState = "pending" | "running" | "completed" | "failed";
+/**
+ * TaskState is the discrete lifecycle state of a task, per the A2A spec.
+ *
+ * `submitted` → `working` are non-terminal; `input-required` is non-terminal
+ * and signals the agent needs more input (the task can be continued with
+ * another tasks/send); `completed` / `failed` / `canceled` are terminal.
+ */
+export type TaskState =
+  | "submitted"
+  | "working"
+  | "input-required"
+  | "completed"
+  | "failed"
+  | "canceled";
 
 /** TaskStatus is the status block of a Task. */
 export interface TaskStatus {
   state: TaskState;
-  /** Optional terminal result payload set by a handler. */
-  result?: string;
-  /** Set with errorMessage when a handler fails. */
-  errorCode?: number;
-  errorMessage?: string;
+  /** Optional status message (e.g. an input-required prompt or a failure message). */
+  message?: TaskMessage;
+  /** RFC 3339 timestamp of the last status transition. Omitted when unset. */
+  timestamp?: string;
+}
+
+/** Artifact is a non-message output of a task (a file, a JSON blob, …). */
+export interface Artifact {
+  name?: string;
+  description?: string;
+  parts: Part[];
 }
 
 /**
@@ -122,10 +141,10 @@ export interface Task {
   id: string;
   sessionId?: string;
   status: TaskStatus;
-  /** The message log: the user turn(s) followed by agent turn(s). */
-  messages: TaskMessage[];
-  /** Optional alternate/truncated view (unused by this server). */
+  /** The message log: the initial user message followed by assistant/user turns. */
   history?: TaskMessage[];
+  /** Intermediate outputs that don't belong in the message log. */
+  artifacts?: Artifact[];
   metadata?: Record<string, unknown>;
 }
 
@@ -182,23 +201,26 @@ export function messageText(m: TaskMessage): string {
 }
 
 /**
- * Appends a message to a task's log, mutating the task in place.
+ * Appends a message to a task's history, mutating the task in place. Stamps the
+ * status timestamp when it isn't set yet.
  *
- * @param task - The task whose log to extend.
+ * @param task - The task whose history to extend.
  * @param m - The message to append.
  */
 export function appendMessage(task: Task, m: TaskMessage): void {
-  task.messages.push(m);
+  if (task.history === undefined) task.history = [];
+  task.history.push(m);
+  if (!task.status.timestamp) task.status.timestamp = new Date().toISOString();
 }
 
 /**
  * Reports whether a task state is terminal (no further work will occur).
  *
  * @param state - The state to test.
- * @returns `true` for `"completed"` or `"failed"`.
+ * @returns `true` for `"completed"`, `"failed"`, or `"canceled"`.
  */
 export function isTerminalState(state: TaskState): boolean {
-  return state === "completed" || state === "failed";
+  return state === "completed" || state === "failed" || state === "canceled";
 }
 
 /** Base error for transport and protocol failures raised by this library. */

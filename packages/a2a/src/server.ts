@@ -8,12 +8,13 @@
  * Tasks live in an in-memory store keyed by id. Sends targeting the same id are
  * serialized through a per-entry promise chain, while the task handler itself
  * runs without holding any data lock — so a concurrent `tasks/get` observes the
- * "running" state mid-flight. The single-threaded event loop keeps each
+ * "working" state mid-flight. The single-threaded event loop keeps each
  * synchronous section atomic.
  */
 
 import {
   AGENT_CARD_PATH,
+  agentText,
   appendMessage,
   ERR_INTERNAL_ERROR,
   ERR_INVALID_PARAMS,
@@ -41,9 +42,10 @@ import type {
 /**
  * Processes a single task. The handler receives the task with the user's
  * incoming message already appended and is expected to mutate it in place:
- * append agent turns and set `status.state` to a terminal value. Throwing
- * transitions the task to `"failed"`, with the thrown message recorded in
- * `status.errorMessage`.
+ * append agent turns, set artifacts, and set `status.state` to a terminal value
+ * (`completed`/`failed`/`canceled`) — or to `input-required` when the agent
+ * needs more input from the user. Throwing transitions the task to `"failed"`,
+ * with the thrown message recorded in `status.message`.
  */
 export interface Handler {
   /**
@@ -208,8 +210,8 @@ export class Server {
       const newID = reqID !== "" ? reqID : crypto.randomUUID();
       const task: Task = {
         id: newID,
-        status: { state: "pending" },
-        messages: [],
+        status: { state: "submitted", timestamp: new Date().toISOString() },
+        history: [],
         ...(p.sessionId !== undefined && p.sessionId !== "" ? { sessionId: p.sessionId } : {}),
         ...(p.metadata !== undefined ? { metadata: { ...p.metadata } } : {}),
       };
@@ -256,7 +258,13 @@ export class Server {
     if (p.metadata !== undefined && Object.keys(p.metadata).length > 0) {
       e.task.metadata = { ...(e.task.metadata ?? {}), ...p.metadata };
     }
-    e.task.status = { state: "running" };
+    // Flip only state + timestamp; a prior status message (e.g. an
+    // input-required prompt) stays visible on the mid-handler snapshot.
+    e.task.status = {
+      ...e.task.status,
+      state: "working",
+      timestamp: new Date().toISOString(),
+    };
     e.updated = Date.now();
 
     // Detach an independent copy for the handler so its mutations can't bleed
@@ -264,19 +272,21 @@ export class Server {
     const wc = structuredClone(e.task);
 
     // Phase 2: run the handler. No data lock is held across the await, so a
-    // concurrent tasks/get returns the "running" snapshot promptly.
+    // concurrent tasks/get returns the "working" snapshot promptly.
     try {
       await this.handler.handle(wc, signal);
     } catch (err) {
       wc.status = {
         state: "failed",
-        errorCode: ERR_INTERNAL_ERROR,
-        errorMessage: err instanceof Error ? err.message : String(err),
+        message: agentText(err instanceof Error ? err.message : String(err)),
+        timestamp: new Date().toISOString(),
       };
     }
-    if (!isTerminalState(wc.status.state)) {
-      // Handler returned cleanly but forgot to set a terminal state.
-      wc.status = { ...wc.status, state: "completed" };
+    if (!isTerminalState(wc.status.state) && wc.status.state !== "input-required") {
+      // Handler returned cleanly but forgot to set a terminal state. A handler
+      // that asked for more input (input-required) is left as-is so the task
+      // can be continued with a later tasks/send.
+      wc.status = { ...wc.status, state: "completed", timestamp: new Date().toISOString() };
     }
 
     // Phase 3: commit the result and snapshot for the reply.
@@ -316,9 +326,10 @@ export class Server {
     if (
       p.historyLength !== undefined &&
       p.historyLength > 0 &&
-      snap.messages.length > p.historyLength
+      snap.history !== undefined &&
+      snap.history.length > p.historyLength
     ) {
-      snap.messages = snap.messages.slice(snap.messages.length - p.historyLength);
+      snap.history = snap.history.slice(snap.history.length - p.historyLength);
     }
     return successReply(id, snap);
   }

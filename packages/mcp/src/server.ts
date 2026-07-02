@@ -13,7 +13,6 @@ import type { RunContext } from "@galdor/core/provider";
 import {
   type ContentPart,
   ErrCodeInternalError,
-  ErrCodeInvalidParams,
   ErrCodeInvalidRequest,
   ErrCodeMethodNotFound,
   ErrCodeParseError,
@@ -246,12 +245,13 @@ export class Server {
 
   async #handleToolsCall(req: RpcMessage, signal?: AbortSignal): Promise<RpcMessage> {
     const params = (req.params ?? {}) as Partial<ToolsCallParams>;
-    if (!params.name) {
-      return errorReply(req.id ?? null, ErrCodeInvalidParams, "decode tools/call params", "missing tool name");
-    }
-    const t = this.#reg.get(params.name);
+    // An empty/missing tool name falls through to the registry lookup, which
+    // fails as "tool not found" (-32601) — matching the oracle, which does not
+    // special-case the empty name.
+    const name = params.name ?? "";
+    const t = this.#reg.get(name);
     if (!t) {
-      return errorReply(req.id ?? null, ErrCodeMethodNotFound, "tool not found", params.name);
+      return errorReply(req.id ?? null, ErrCodeMethodNotFound, "tool not found", name);
     }
     const ctx: RunContext | undefined = signal ? { signal } : undefined;
     try {

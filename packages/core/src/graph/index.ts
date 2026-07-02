@@ -12,7 +12,7 @@ export type { CompiledGraph, NodeFunc, Router } from "./graph.ts";
 export { Runnable } from "./runnable.ts";
 export type { RunOptions } from "./runnable.ts";
 export { inspectGraph } from "./spec.ts";
-export type { ConditionalEdgeSpec, EdgeSpec, GraphSpec } from "./spec.ts";
+export type { ConditionalEdgeSpec, EdgeSpec, GraphSpec, NodeSpec } from "./spec.ts";
 export {
   type Checkpoint,
   type Checkpointer,

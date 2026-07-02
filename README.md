@@ -75,18 +75,77 @@ in their own packages so you only pull in what you use.
 
 ## Observability + dashboard
 
-Every provider call, tool execution and graph step can emit OpenTelemetry spans.
-Wire up the SQLite-backed pipeline in one call with `setupTracing` from
-`@galdor/core/observability`; spans land in a `bun:sqlite` database that both the
-CLI and the dashboard read.
+Every provider call, tool execution and graph step can emit OpenTelemetry spans
+that land in a SQLite store the CLI and dashboard read. Wiring it up is three
+steps: **open a tracer**, **instrument your primitives**, and **pass the trace
+hooks to the run**.
+
+```ts
+import * as core from "@galdor/core";
+import { userMessage } from "@galdor/core/schema";
+
+// 1. Open a tracer + span store (a bun:sqlite / node:sqlite database file).
+const t = core.observability.setupTracing("./traces.db");
+
+// 2. Instrument the provider (and any tool registry). `captureContent: true`
+//    also records prompts/completions so they show up in the dashboard —
+//    omit it to record only timings/metadata (no prompt text).
+const provider = core.observability.instrumentProvider(rawProvider, t.tracer, { captureContent: true });
+const tools = core.observability.instrumentRegistry(rawRegistry, t.tracer); // optional
+
+// 3. Build your agent/graph against the instrumented primitives, then run it
+//    with a runId + the trace hooks (these record per-node spans + the graph
+//    topology). recordGraphSpec is what makes the graph view light up.
+const agent = core.agent.newReAct({ provider, model: "claude-haiku-4-5", tools });
+const hooks = core.graph.mergeHooks(
+  core.observability.traceHooks(t.tracer),
+  core.observability.recordGraphSpec(t.store, agent),
+);
+const final = await agent.invoke(core.agent.seedState("what is 2 + 3?"), { runId: "run-1", hooks });
+
+// 4. Flush before exiting so the spans are written.
+await t.shutdown();
+```
+
+`setupTracing(dbPath, opts?)` returns `{ tracer, store, exporter, shutdown }`.
+The same pattern works for a plain `core.graph.Graph` — instrument the providers
+your nodes call, then pass the hooks to `graph.invoke(state, { runId, hooks })`.
+
+Then explore the run from the terminal or the dashboard:
 
 ```bash
-galdor scry list --db ./traces.db     # inspect runs and spans from the terminal
+galdor scry list --db ./traces.db     # list runs
+galdor scry show run-1 --db ./traces.db   # one run's span tree
 galdor ui --db ./traces.db            # dashboard at http://127.0.0.1:7777
 ```
 
-The dashboard is a self-contained UI on `Bun.serve` — no external collector or
-backing service required.
+No CLI binary? Serve the dashboard programmatically with `@galdor/dashboard`:
+
+```ts
+import { startDashboard } from "@galdor/dashboard";
+const server = startDashboard({ dbPath: "./traces.db", port: 7777 });
+await server.ready; // http://127.0.0.1:7777
+```
+
+The dashboard is a self-contained UI on `Bun.serve` / `node:http` — no external
+collector or backing service required.
+
+### What gets recorded
+
+| Hook / wrapper | Adds |
+| --- | --- |
+| `instrumentProvider(p, tracer, { captureContent })` | a `galdor.provider.generate` span per call (model, tokens, finish reason; prompts/completions when `captureContent`) |
+| `instrumentRegistry(reg, tracer)` | a `galdor.tool.execute` span per tool call (name, input/output sizes) |
+| `traceHooks(tracer)` | a `galdor.graph.run` root span + a `galdor.graph.node` span per step |
+| `recordGraphSpec(store, runnable)` | the graph topology, so the dashboard can draw the node graph |
+
+Notes:
+- **`runId`** ties a run together and is what you pass to `scry show`. Generate a
+  fresh one per run (e.g. `` `run-${Date.now()}` ``).
+- **`captureContent`** stores prompt/completion text in the DB — enable it only
+  where storing that content is acceptable.
+- Always **`await t.shutdown()`** (or `exporter`/server close) before the process
+  exits, or the last spans may not be flushed.
 
 ## Building the single binary
 

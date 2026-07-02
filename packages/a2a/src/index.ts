@@ -37,6 +37,7 @@ export type {
   TaskMessage,
   TaskState,
   TaskStatus,
+  Artifact,
   Task,
   RPCId,
   RPCRequest,

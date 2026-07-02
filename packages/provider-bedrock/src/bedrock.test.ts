@@ -7,7 +7,7 @@
  * Converse request shaping, typed error mapping, and event-stream reassembly.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { collectStream, RateLimitError } from "@galdor/core/provider";
+import { collectStream, RateLimitError, UnsupportedError } from "@galdor/core/provider";
 import { messageText } from "@galdor/core/schema";
 import { newBedrock } from "./index.ts";
 
@@ -173,6 +173,19 @@ describe("BedrockProvider.generate", () => {
       expect((e as RateLimitError).retryAfter).toBe(3);
     }
   });
+
+  test("pre-flight rejects an unsupported responseFormat instead of silently dropping it", async () => {
+    // Bedrock's Converse has no structured-output mode, so a responseFormat must
+    // surface as "unsupported" (the oracle's behavior) rather than be dropped.
+    const p = newBedrock({ ...CREDS, baseURL: "http://127.0.0.1:1" });
+    await expect(
+      p.generate({
+        model: MODEL,
+        messages: [{ role: "user", content: [{ type: "text", text: "x" }] }],
+        responseFormat: { type: "json_object" },
+      }),
+    ).rejects.toBeInstanceOf(UnsupportedError);
+  });
 });
 
 describe("BedrockProvider.stream", () => {
@@ -212,5 +225,72 @@ describe("BedrockProvider.stream", () => {
     } catch (e) {
       expect(e).toBeInstanceOf(RateLimitError);
     }
+  });
+});
+
+describe("BedrockProvider credentials", () => {
+  /** Read the access key id folded into a SigV4 `Authorization` header. */
+  function accessKeyOf(authorization: string): string {
+    return authorization.match(/Credential=([^/]+)\//)?.[1] ?? "";
+  }
+
+  const okResponse = () =>
+    Response.json({
+      output: { message: { role: "assistant", content: [{ text: "ok" }] } },
+      stopReason: "end_turn",
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    });
+
+  const ask = (p: ReturnType<typeof newBedrock>) =>
+    p.generate({ model: MODEL, messages: [{ role: "user", content: [{ type: "text", text: "x" }] }] });
+
+  test("static keys are used and signed into the Authorization header", async () => {
+    let auth = "";
+    const url = serve((req) => {
+      auth = req.headers.get("authorization") ?? "";
+      return okResponse();
+    });
+    await ask(newBedrock({ ...CREDS, baseURL: url }));
+    expect(accessKeyOf(auth)).toBe("AKIDEXAMPLE");
+  });
+
+  test("no static keys: a credentials provider is resolved per request (rotation)", async () => {
+    const seen: string[] = [];
+    const url = serve((req) => {
+      seen.push(accessKeyOf(req.headers.get("authorization") ?? ""));
+      return okResponse();
+    });
+    // A rotating provider: a new access key id on each call. Resolving per
+    // request (not once at construction) is what lets rotation take effect.
+    let n = 0;
+    const credentials = async () => ({ accessKeyId: `AKID-${++n}`, secretAccessKey: "secret" });
+    const p = newBedrock({ region: "us-east-1", credentials, baseURL: url });
+    await ask(p);
+    await ask(p);
+    expect(seen).toEqual(["AKID-1", "AKID-2"]);
+  });
+
+  test("explicit static keys take precedence over a credentials provider", async () => {
+    let auth = "";
+    const url = serve((req) => {
+      auth = req.headers.get("authorization") ?? "";
+      return okResponse();
+    });
+    const credentials = async () => ({ accessKeyId: "FROM-PROVIDER", secretAccessKey: "secret" });
+    await ask(newBedrock({ ...CREDS, credentials, baseURL: url }));
+    expect(accessKeyOf(auth)).toBe("AKIDEXAMPLE"); // static wins
+  });
+
+  test("constructs with only a region (defers to the default AWS chain)", () => {
+    expect(() => newBedrock({ region: "us-east-1" })).not.toThrow();
+  });
+
+  test("rejects a partial static credential (one key without the other)", () => {
+    expect(() => newBedrock({ region: "us-east-1", accessKeyId: "AKID" })).toThrow(/together/);
+    expect(() => newBedrock({ region: "us-east-1", secretAccessKey: "s" })).toThrow(/together/);
+  });
+
+  test("still requires a region", () => {
+    expect(() => newBedrock({ region: "" })).toThrow(/region/);
   });
 });

@@ -28,6 +28,11 @@
       "@galdor/provider-openai": ["./packages/provider-openai/src/index.ts"],
       "@galdor/provider-google": ["./packages/provider-google/src/index.ts"],
       "@galdor/provider-bedrock": ["./packages/provider-bedrock/src/index.ts"],
+      "@galdor/memory-s3vectors": ["./packages/memory-s3vectors/src/index.ts"],
+      "@galdor/memory-sqlite": ["./packages/memory-sqlite/src/index.ts"],
+      "@galdor/memory-qdrant": ["./packages/memory-qdrant/src/index.ts"],
+      "@galdor/memory-pgvector": ["./packages/memory-pgvector/src/index.ts"],
+      "@galdor/providerset": ["./packages/providerset/src/index.ts"],
       "@galdor/mcp": ["./packages/mcp/src/index.ts"],
       "@galdor/a2a": ["./packages/a2a/src/index.ts"],
       "@galdor/dashboard": ["./packages/dashboard/src/index.ts"]

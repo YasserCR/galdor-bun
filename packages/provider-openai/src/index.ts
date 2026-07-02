@@ -16,10 +16,12 @@ import {
   type Capabilities,
   classify,
   type Event,
+  fetchWithHeaderTimeout,
   type Provider,
   type Request,
   type Response,
   type RunContext,
+  validateRequest,
 } from "@galdor/core/provider";
 import { buildRequest, type ChatResponse, responseFromWire } from "./convert.ts";
 import { normalizeHTTPError } from "./errors.ts";
@@ -51,6 +53,13 @@ export interface Config {
   project?: string;
   /** Appended to the default user-agent when non-empty. */
   userAgent?: string;
+  /**
+   * Response-header timeout in milliseconds: abort if the server doesn't return
+   * headers in time. Streaming bodies are NOT cut off once headers arrive.
+   * Defaults to 60000 (60 s); `0` disables it. Also settable via
+   * `LLM_HTTP_TIMEOUT` through providerset.
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -71,6 +80,7 @@ export class OpenAIProvider implements Provider {
   readonly #organization: string;
   readonly #project: string;
   readonly #userAgent: string;
+  readonly #timeoutMs: number;
 
   /**
    * @param cfg - Provider configuration; `apiKey` is required.
@@ -83,6 +93,7 @@ export class OpenAIProvider implements Provider {
     this.#organization = cfg.organization ?? "";
     this.#project = cfg.project ?? "";
     this.#userAgent = cfg.userAgent ?? "";
+    this.#timeoutMs = cfg.timeoutMs ?? 60_000;
   }
 
   /** @returns The provider's stable identifier, `"openai"`. */
@@ -127,13 +138,15 @@ export class OpenAIProvider implements Provider {
    * cannot be decoded as JSON.
    */
   async generate(req: Request, ctx?: RunContext): Promise<Response> {
+    const capErr = validateRequest(this.capabilities(), req);
+    if (capErr) throw capErr;
     const wire = buildRequest(req, false);
-    const res = await fetch(`${this.#baseURL}/chat/completions`, {
-      method: "POST",
-      headers: this.#headers(),
-      body: JSON.stringify(wire),
-      ...(ctx?.signal ? { signal: ctx.signal } : {}),
-    });
+    const res = await fetchWithHeaderTimeout(
+      `${this.#baseURL}/chat/completions`,
+      { method: "POST", headers: this.#headers(), body: JSON.stringify(wire) },
+      this.#timeoutMs,
+      ctx?.signal,
+    );
     if (Math.floor(res.status / 100) !== 2) throw await normalizeHTTPError(res);
 
     const raw = new Uint8Array(await res.arrayBuffer());
@@ -158,8 +171,10 @@ export class OpenAIProvider implements Provider {
    * error frame is received (surfaced while iterating).
    */
   stream(req: Request, ctx?: RunContext): AsyncIterable<Event> {
+    const capErr = validateRequest(this.capabilities(), req);
+    if (capErr) throw capErr;
     const wire = buildRequest(req, true);
-    return streamChat(`${this.#baseURL}/chat/completions`, this.#headers(), wire, ctx?.signal);
+    return streamChat(`${this.#baseURL}/chat/completions`, this.#headers(), wire, ctx?.signal, this.#timeoutMs);
   }
 }
 
@@ -180,3 +195,4 @@ export function newOpenAI(cfg: Config): OpenAIProvider {
 }
 
 export { normalizeHTTPError } from "./errors.ts";
+export { type EmbedderConfig, newEmbedder, OpenAIEmbedder } from "./embed.ts";

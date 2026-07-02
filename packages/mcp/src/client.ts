@@ -219,7 +219,9 @@ export class Client {
 
     const req: RpcMessage = { jsonrpc: "2.0", id, method, params };
     try {
-      await this.#transport.send(req, callerSignal);
+      // Send under the same (possibly timeout-derived) signal that bounds the
+      // reply wait, so a stalled transport can't hang the call forever.
+      await this.#transport.send(req, signal);
     } catch (err) {
       const entry = this.#pending.get(id);
       entry?.cleanup?.();

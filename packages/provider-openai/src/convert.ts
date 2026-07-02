@@ -9,7 +9,7 @@
  * {@link responseFromWire} (wire response to galdor response).
  */
 
-import type { Request, Response } from "@galdor/core/provider";
+import { InvalidRequestError, type Request, type Response } from "@galdor/core/provider";
 import {
   ContentType,
   type ContentPart,
@@ -23,6 +23,11 @@ import {
   thinkingPart,
   type ToolCall,
 } from "@galdor/core/schema";
+
+/** Build a typed invalid-request error for a request that cannot be lowered to the wire. */
+function invalidRequest(message: string): InvalidRequestError {
+  return new InvalidRequestError({ kind: "invalid_request", provider: "openai", statusCode: 0, message });
+}
 
 // ── Wire types (OpenAI JSON, snake_case) ─────────────────────────────────────
 
@@ -145,10 +150,10 @@ function toBase64(data: Uint8Array): string {
 function imageToURL(img: ImageContent): string {
   if (img.url && img.url !== "") return img.url;
   if (img.data && img.data.length > 0) {
-    if (!img.media) throw new Error("openai: inline image missing media (MIME type)");
+    if (!img.media) throw invalidRequest("openai: inline image missing media (MIME type)");
     return `data:${img.media};base64,${toBase64(img.data)}`;
   }
-  throw new Error("openai: image part with no url or data");
+  throw invalidRequest("openai: image part with no url or data");
 }
 
 function partsToWire(parts: ContentPart[]): WireContentPart[] {
@@ -159,7 +164,7 @@ function partsToWire(parts: ContentPart[]): WireContentPart[] {
         out.push({ type: "text", text: p.text ?? "" });
         break;
       case ContentType.Image:
-        if (!p.image) throw new Error("openai: image part with nil image");
+        if (!p.image) throw invalidRequest("openai: image part with nil image");
         out.push({ type: "image_url", image_url: { url: imageToURL(p.image) } });
         break;
       case ContentType.Thinking:
@@ -167,7 +172,7 @@ function partsToWire(parts: ContentPart[]): WireContentPart[] {
         // Reasoning is model output, not input: never echo it back.
         continue;
       default:
-        throw new Error(`openai: unsupported content type ${p.type}`);
+        throw invalidRequest(`openai: unsupported content type ${p.type}`);
     }
   }
   return out;
@@ -184,7 +189,7 @@ function roleToWire(r: Role): string {
     case Role.Tool:
       return "tool";
     default:
-      throw new Error(`openai: unknown role ${r}`);
+      throw invalidRequest(`openai: unknown role ${r}`);
   }
 }
 
@@ -273,7 +278,7 @@ function responseFormatToWire(rf: Request["responseFormat"]): WireRespFormat | u
  * ```
  */
 export function buildRequest(req: Request, stream: boolean): ChatRequest {
-  if (req.model === "") throw new Error("openai: model is required");
+  if (req.model === "") throw invalidRequest("openai: model is required");
 
   const out: ChatRequest = { model: req.model, messages: req.messages.map(messageToWire) };
   if (req.maxTokens !== undefined) out.max_tokens = req.maxTokens;

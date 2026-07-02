@@ -1,6 +1,6 @@
 {
   "name": "@galdor/core",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "galdor-bun core: schema, provider, tool, graph, agent, observability.",
   "author": {

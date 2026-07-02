@@ -1,0 +1,48 @@
+{
+  "name": "@galdor/memory-pgvector",
+  "version": "0.3.0",
+  "type": "module",
+  "description": "PostgreSQL + pgvector long-term memory store for galdor-bun: indexed cosine nearest-neighbour search.",
+  "author": {
+    "name": "Yasser Rosas",
+    "email": "yassros16@gmail.com"
+  },
+  "license": "Apache-2.0",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "src"
+  ],
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "engines": {
+    "node": ">=22.5",
+    "bun": ">=1.3"
+  },
+  "dependencies": {
+    "@galdor/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "pg": "^8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "pg": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "pg": "^8.22.0",
+    "@types/pg": "^8.20.0"
+  }
+}

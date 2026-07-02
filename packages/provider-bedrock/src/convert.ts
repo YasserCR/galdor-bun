@@ -13,7 +13,7 @@
  * {@link Response}.
  */
 
-import type { Request, Response, ToolChoice } from "@galdor/core/provider";
+import { InvalidRequestError, type Request, type Response, type ToolChoice } from "@galdor/core/provider";
 import {
   ContentType,
   type ContentPart,
@@ -28,6 +28,11 @@ import {
   type ToolDef,
   type Usage,
 } from "@galdor/core/schema";
+
+/** Build a typed invalid-request error for a request that cannot be lowered to the wire. */
+function invalidRequest(message: string): InvalidRequestError {
+  return new InvalidRequestError({ kind: "invalid_request", provider: "bedrock", statusCode: 0, message });
+}
 
 // ── Wire types (Converse JSON) ───────────────────────────────────────────────
 
@@ -111,7 +116,7 @@ function imageFormatFromMIME(mime: string): string {
     case "image/webp":
       return "webp";
     default:
-      throw new Error(`bedrock: unsupported image MIME ${mime}`);
+      throw invalidRequest(`bedrock: unsupported image MIME ${mime}`);
   }
 }
 
@@ -124,8 +129,8 @@ function imageFormatFromMIME(mime: string): string {
  * @throws {Error} When the image has no inline data or is missing its MIME type.
  */
 function imageToBlock(img: ImageContent): ContentBlock {
-  if (!img.data || img.data.length === 0) throw new Error("bedrock: image requires inline bytes; URL-only images are not accepted");
-  if (!img.media) throw new Error("bedrock: inline image missing media (MIME type)");
+  if (!img.data || img.data.length === 0) throw invalidRequest("bedrock: image requires inline bytes; URL-only images are not accepted");
+  if (!img.media) throw invalidRequest("bedrock: inline image missing media (MIME type)");
   return { image: { format: imageFormatFromMIME(img.media), source: { bytes: toBase64(img.data) } } };
 }
 
@@ -146,7 +151,7 @@ function partsToBlocks(parts: ContentPart[]): ContentBlock[] {
         if (p.text) out.push({ text: p.text });
         break;
       case ContentType.Image:
-        if (!p.image) throw new Error("bedrock: image part with nil image");
+        if (!p.image) throw invalidRequest("bedrock: image part with nil image");
         out.push(imageToBlock(p.image));
         break;
       case ContentType.Thinking:
@@ -158,7 +163,7 @@ function partsToBlocks(parts: ContentPart[]): ContentBlock[] {
         out.push({ reasoningContent: { redactedContent: p.signature } });
         break;
       default:
-        throw new Error(`bedrock: unsupported content type ${p.type}`);
+        throw invalidRequest(`bedrock: unsupported content type ${p.type}`);
     }
   }
   return out;
@@ -228,7 +233,7 @@ function buildToolConfig(tools: ToolDef[], choice: ToolChoice | undefined): NonN
  * @throws {Error} When the model is empty, a role is unknown, or content cannot be converted.
  */
 export function buildConverseRequest(req: Request): ConverseRequest {
-  if (req.model === "") throw new Error("bedrock: model is required");
+  if (req.model === "") throw invalidRequest("bedrock: model is required");
 
   const out: ConverseRequest = { messages: [] };
 
@@ -259,7 +264,7 @@ export function buildConverseRequest(req: Request): ConverseRequest {
         break;
       }
       default:
-        throw new Error(`bedrock: unknown role ${m.role}`);
+        throw invalidRequest(`bedrock: unknown role ${m.role}`);
     }
   }
 
@@ -338,7 +343,7 @@ export function usageFromWire(u: WireUsage | undefined): Usage {
  *
  * @returns The assembled response with message, stop reason and usage.
  */
-export function responseFromWire(body: ConverseResponse): Response {
+export function responseFromWire(body: ConverseResponse, raw?: Uint8Array): Response {
   const message: Message = { role: Role.Assistant, content: [] };
   const toolCalls: ToolCall[] = [];
   for (const b of body.output?.message?.content ?? []) {
@@ -352,5 +357,11 @@ export function responseFromWire(body: ConverseResponse): Response {
     }
   }
   if (toolCalls.length > 0) message.toolCalls = toolCalls;
-  return { message, stopReason: normalizeStopReason(body.stopReason ?? ""), usage: usageFromWire(body.usage), model: "" };
+  return {
+    message,
+    stopReason: normalizeStopReason(body.stopReason ?? ""),
+    usage: usageFromWire(body.usage),
+    model: "",
+    ...(raw ? { providerRaw: raw } : {}),
+  };
 }

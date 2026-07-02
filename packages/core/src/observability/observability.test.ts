@@ -278,6 +278,26 @@ describe("span-store directory", () => {
   });
 });
 
+describe("background checkpoint logger", () => {
+  test("a failed PASSIVE checkpoint is surfaced to the plumbed logger at warn level", async () => {
+    const base = mkdtempSync(join(tmpdir(), "galdor-ckpt-"));
+    try {
+      const warns: Array<{ message: string; fields: Record<string, unknown> | undefined }> = [];
+      const logger = { warn: (message: string, fields?: Record<string, unknown>) => warns.push({ message, fields }) };
+      const exporter = SQLiteSpanExporter.open(join(base, "traces.db"), { checkpointIntervalMs: 5, checkpointLogger: logger });
+      // Close the store out from under the timer so the next PASSIVE checkpoint
+      // throws — the failure must reach the logger instead of being swallowed.
+      exporter.store.close();
+      await new Promise((r) => setTimeout(r, 40));
+      expect(warns.length).toBeGreaterThan(0);
+      expect(warns[0]?.message).toContain("wal_checkpoint failed");
+      await exporter.shutdown().catch(() => {});
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("recordGraphSpec", () => {
   test("persists the runnable's topology under the run id, retrievable via getGraphSpec", async () => {
     const tracing = setupTracing(":memory:", { checkpointIntervalMs: 0 });
@@ -298,7 +318,7 @@ describe("recordGraphSpec", () => {
     expect(raw).not.toBe("");
     const spec = JSON.parse(raw) as GraphSpec;
     expect(spec.entry).toBe("first");
-    expect(spec.nodes).toEqual(["first", "second"]);
+    expect(spec.nodes).toEqual([{ name: "first" }, { name: "second" }]);
     expect(spec.edges).toContainEqual({ from: "first", to: "second" });
     expect(spec.edges).toContainEqual({ from: "second", to: END });
 

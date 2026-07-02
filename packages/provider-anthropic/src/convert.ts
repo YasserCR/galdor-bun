@@ -12,7 +12,7 @@
  * response back into a galdor {@link Response}.
  */
 
-import type { Request, Response, ToolChoice } from "@galdor/core/provider";
+import { InvalidRequestError, type Request, type Response, type ToolChoice } from "@galdor/core/provider";
 import {
   ContentType,
   type ContentPart,
@@ -30,6 +30,15 @@ import {
  * supplied.
  */
 export const DEFAULT_MAX_TOKENS = 4096;
+
+/**
+ * Build an {@link InvalidRequestError} for a request that cannot be lowered to
+ * the wire shape (empty model, unknown role, unconvertible content). Typed so
+ * callers can discriminate a local build failure from a transport error.
+ */
+function invalidRequest(message: string): InvalidRequestError {
+  return new InvalidRequestError({ kind: "invalid_request", provider: "anthropic", statusCode: 0, message });
+}
 
 // ── Wire types (Anthropic JSON, snake_case) ──────────────────────────────────
 
@@ -109,16 +118,16 @@ type WireImageSource = NonNullable<WireBlock["source"]>;
  * Build the `source` of an image block, preferring a URL reference and otherwise
  * encoding inline bytes as base64.
  *
- * @throws {Error} When inline data is present but its MIME type is missing, or
+ * @throws {InvalidRequestError} When inline data is present but its MIME type is missing, or
  * when the part carries neither a URL nor data.
  */
 function imageToWire(img: ImageContent): WireImageSource {
   if (img.url && img.url !== "") return { type: "url", url: img.url };
   if (img.data && img.data.length > 0) {
-    if (!img.media) throw new Error("anthropic: inline image missing media (MIME type)");
+    if (!img.media) throw invalidRequest("anthropic: inline image missing media (MIME type)");
     return { type: "base64", media_type: img.media, data: toBase64(img.data) };
   }
-  throw new Error("anthropic: image part with no url or data");
+  throw invalidRequest("anthropic: image part with no url or data");
 }
 
 /**
@@ -128,7 +137,7 @@ function imageToWire(img: ImageContent): WireImageSource {
  * Unsigned reasoning parts are dropped because they cannot be replayed without a
  * signature.
  *
- * @throws {Error} On an image part missing its image, or an unsupported part type.
+ * @throws {InvalidRequestError} On an image part missing its image, or an unsupported part type.
  */
 function partsToWire(parts: ContentPart[], cc: Message["cacheControl"]): WireBlock[] {
   const out: WireBlock[] = [];
@@ -138,7 +147,7 @@ function partsToWire(parts: ContentPart[], cc: Message["cacheControl"]): WireBlo
         out.push({ type: "text", text: p.text ?? "" });
         break;
       case ContentType.Image:
-        if (!p.image) throw new Error("anthropic: image part with nil image");
+        if (!p.image) throw invalidRequest("anthropic: image part with nil image");
         out.push({ type: "image", source: imageToWire(p.image) });
         break;
       case ContentType.Thinking:
@@ -150,7 +159,7 @@ function partsToWire(parts: ContentPart[], cc: Message["cacheControl"]): WireBlo
         out.push({ type: "redacted_thinking", data: p.signature });
         break;
       default:
-        throw new Error(`anthropic: unsupported content type ${p.type}`);
+        throw invalidRequest(`anthropic: unsupported content type ${p.type}`);
     }
   }
   applyCacheControl(out, cc);
@@ -193,12 +202,12 @@ function toolChoiceToWire(c: ToolChoice | undefined): MessageRequest["tool_choic
  * @param req - The galdor request to lower.
  * @param stream - Whether to set the wire `stream` flag.
  * @returns The fully-formed Anthropic request body.
- * @throws {Error} When the model is empty, a role is unknown, or content cannot be converted.
+ * @throws {InvalidRequestError} When the model is empty, a role is unknown, or content cannot be converted.
  * @example
  * const wire = buildRequest({ model: "claude-haiku-4-5", messages }, false);
  */
 export function buildRequest(req: Request, stream: boolean): MessageRequest {
-  if (req.model === "") throw new Error("anthropic: model is required");
+  if (req.model === "") throw invalidRequest("anthropic: model is required");
 
   let maxTokens = req.maxTokens ?? DEFAULT_MAX_TOKENS;
   const out: MessageRequest = { model: req.model, messages: [], max_tokens: maxTokens, stream };
@@ -245,7 +254,7 @@ export function buildRequest(req: Request, stream: boolean): MessageRequest {
         break;
       }
       default:
-        throw new Error(`anthropic: unknown role ${m.role}`);
+        throw invalidRequest(`anthropic: unknown role ${m.role}`);
     }
   }
 
@@ -282,7 +291,9 @@ function normalizeStopReason(s: string): StopReason {
     case "refusal":
       return "refusal";
     default:
-      return (s === "" ? "end_turn" : s) as StopReason;
+      // Empty and unknown reasons pass through as-is (matching the oracle),
+      // rather than being coerced to end_turn.
+      return s as StopReason;
   }
 }
 
@@ -308,9 +319,11 @@ export function usageFromWire(u: WireUsage) {
  * become tool calls; `redacted_thinking` is preserved via its signature. Empty
  * blocks are skipped.
  *
+ * @param r - The decoded wire response.
+ * @param raw - Optional raw response bytes, attached as `providerRaw` when given.
  * @returns The assembled response with message, stop reason, usage and model.
  */
-export function responseFromWire(r: MessageResponse): Response {
+export function responseFromWire(r: MessageResponse, raw?: Uint8Array): Response {
   const message: Message = { role: Role.Assistant, content: [] };
   const toolCalls = [];
   for (const b of r.content) {
@@ -330,7 +343,13 @@ export function responseFromWire(r: MessageResponse): Response {
     }
   }
   if (toolCalls.length > 0) message.toolCalls = toolCalls;
-  return { message, stopReason: normalizeStopReason(r.stop_reason), usage: usageFromWire(r.usage), model: r.model };
+  return {
+    message,
+    stopReason: normalizeStopReason(r.stop_reason),
+    usage: usageFromWire(r.usage),
+    model: r.model,
+    ...(raw ? { providerRaw: raw } : {}),
+  };
 }
 
 /**

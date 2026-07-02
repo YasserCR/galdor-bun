@@ -4,8 +4,11 @@ import { defineTool, Registry } from "@galdor/core/tool";
 import { Client } from "./client.ts";
 import { ProtocolVersion, ToolCallError } from "./jsonrpc.ts";
 import { Server } from "./server.ts";
+import { PassThrough } from "node:stream";
 import {
   inMemoryTransportPair,
+  serveHttpNode,
+  StdioTransport,
   StreamableHTTPClientTransport,
   StreamableHTTPTransport,
   type Transport,
@@ -121,6 +124,29 @@ describe("Client <-> Server over an in-memory transport", () => {
     stop();
     await serveDone;
   });
+
+  test("an empty tool name is method-not-found (-32601), matching the oracle", async () => {
+    const { client, serveDone, stop } = connect();
+    await client.initialize();
+    await expect(client.call("", {})).rejects.toMatchObject({ code: -32601 });
+    stop();
+    await serveDone;
+  });
+});
+
+describe("StdioTransport", () => {
+  test("processes a final line written without a trailing newline before EOF", async () => {
+    const inbound = new PassThrough();
+    const outbound = new PassThrough();
+    const t = new StdioTransport(inbound, outbound);
+    // One last frame, then EOF, with no terminating '\n'. It must not be dropped.
+    inbound.write('{"jsonrpc":"2.0","id":1,"method":"ping"}');
+    inbound.end();
+    const frame = await t.receive();
+    expect(frame).toContain('"method":"ping"');
+    expect(await t.receive()).toBeNull(); // stream closed after the final frame
+    t.close();
+  });
 });
 
 describe("Streamable HTTP transport round trip", () => {
@@ -147,5 +173,20 @@ describe("Streamable HTTP transport round trip", () => {
       serverT.close();
       await serveDone;
     }
+  });
+
+  test("a bind failure rejects `ready` instead of crashing the process", async () => {
+    // First server takes an OS-assigned port; the second tries to reuse it.
+    const a = serveHttpNode(0, () => new Response("ok"));
+    await a.ready;
+    expect(a.port).toBeGreaterThan(0);
+
+    const b = serveHttpNode(a.port, () => new Response("ok"));
+    // The bind error (EADDRINUSE) must surface as a catchable rejection, not an
+    // unhandled 'error' that terminates the host process.
+    await expect(b.ready).rejects.toThrow();
+
+    a.stop();
+    b.stop();
   });
 });

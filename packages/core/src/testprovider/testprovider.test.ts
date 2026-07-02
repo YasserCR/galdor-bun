@@ -20,6 +20,17 @@ describe("TestProvider.generate", () => {
     await expect(p.generate(req("2"))).rejects.toBe(boom);
   });
 
+  test("script plays response/error/response back in declaration order", async () => {
+    // The fixed group arrays can only do responses-then-errors; `script` lets a
+    // test interleave them freely.
+    const boom = new Error("transient");
+    const p = new TestProvider({ script: [{ response: "first" }, { error: boom }, { json: { ok: true } }] });
+    expect(messageText((await p.generate(req("1"))).message)).toBe("first");
+    await expect(p.generate(req("2"))).rejects.toBe(boom);
+    expect(messageText((await p.generate(req("3"))).message)).toBe('{"ok":true}');
+    expect(p.remaining()).toBe(0);
+  });
+
   test("throws ScriptExhaustedError past the end", async () => {
     const p = new TestProvider({ responses: ["only"] });
     await p.generate(req("1"));

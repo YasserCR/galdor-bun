@@ -11,16 +11,20 @@ import {
   type Dataset,
   EvalError,
   exactMatch,
+  formatJSON,
+  formatSummary,
   llmJudge,
   loadDataset,
   named,
   parseJudgeScore,
+  printSummary,
   regex,
   Report,
   run,
   saveDataset,
   type Score,
   scorerFunc,
+  writeJSON,
 } from "./index.ts";
 
 const mkCase = (over: Partial<Case> = {}): Case => ({ id: "c", input: "", ...over });
@@ -579,5 +583,56 @@ describe("loadDataset / saveDataset", () => {
     await expect(loadDataset(join(tmpdir(), "definitely-missing-xyz.json"))).rejects.toBeInstanceOf(
       EvalError,
     );
+  });
+});
+
+describe("report", () => {
+  async function sampleReport(): Promise<Report> {
+    const dataset: Dataset = {
+      name: "smoke",
+      version: "v1",
+      cases: [
+        { id: "a", input: "hi", expected: "hi" },
+        { id: "b", input: "bye", expected: "hello" },
+      ],
+    };
+    // Subject echoes its input, so case "a" passes exactMatch and "b" fails.
+    return run({ dataset, subject: async (input) => input, scorers: [exactMatch()] });
+  }
+
+  test("formatSummary renders the dataset line, counters, aggregates, and failures", async () => {
+    const report = await sampleReport();
+    const text = formatSummary(report);
+    expect(text).toContain("Dataset:  smoke @ v1");
+    expect(text).toContain("Cases:    2  (pass 1, fail 1, error 0)");
+    expect(text).toContain("Pass rate: 50.0%");
+    expect(text).toContain("Per-scorer aggregates:");
+    expect(text).toContain("exact_match");
+    expect(text).toContain("Cases needing attention:");
+    expect(text).toContain("[FAIL] b");
+  });
+
+  test("printSummary writes the same text through a sink", async () => {
+    const report = await sampleReport();
+    let sink = "";
+    printSummary(report, (s) => {
+      sink += s;
+    });
+    expect(sink).toBe(formatSummary(report));
+  });
+
+  test("formatJSON/writeJSON emit valid JSON with a trailing newline", async () => {
+    const report = await sampleReport();
+    const json = formatJSON(report);
+    expect(json.endsWith("\n")).toBe(true);
+    const parsed = JSON.parse(json);
+    expect(parsed.dataset).toBe("smoke");
+    expect(parsed.passed).toBe(1);
+    expect(parsed.failed).toBe(1);
+    let sink = "";
+    writeJSON(report, (s) => {
+      sink += s;
+    });
+    expect(sink).toBe(json);
   });
 });

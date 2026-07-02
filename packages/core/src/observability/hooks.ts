@@ -64,12 +64,12 @@ function endSpan(ctx: RunContext, key: string, error: unknown): void {
  */
 export function traceHooks<S>(tracer: Tracer): Hooks<S> {
   return {
-    beforeRun(ctx, runId) {
+    beforeRun(ctx, runId, initial) {
       const withId = withRunId(ctx, runId);
       const parent = (withId.values?.get(OTEL_CONTEXT_KEY) as ReturnType<typeof trace.setSpan> | undefined) ?? ROOT_CONTEXT;
       const span = tracer.startSpan(
         SpanGraphRun,
-        { attributes: { [AttrGaldorRunID]: runId, [AttrGaldorStateType]: "object" } },
+        { attributes: { [AttrGaldorRunID]: runId, [AttrGaldorStateType]: stateTypeName(initial) } },
         parent,
       );
       return setValues(withId, [
@@ -96,4 +96,19 @@ export function traceHooks<S>(tracer: Tracer): Hooks<S> {
       endSpan(ctx, NODE_SPAN_KEY, error);
     },
   };
+}
+
+/**
+ * Best-effort runtime type name for the graph state, stamped as
+ * `galdor.state.type`. TypeScript generics are erased at runtime, so this
+ * reflects the value: primitives by `typeof`, arrays as `"array"`, and objects
+ * by their constructor name (a class name when present, else `"object"`).
+ */
+function stateTypeName(state: unknown): string {
+  if (state === null) return "null";
+  const t = typeof state;
+  if (t !== "object") return t;
+  if (Array.isArray(state)) return "array";
+  const ctor = (state as object).constructor;
+  return ctor && typeof ctor.name === "string" && ctor.name !== "" ? ctor.name : "object";
 }

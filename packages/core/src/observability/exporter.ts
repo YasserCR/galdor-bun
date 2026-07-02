@@ -20,6 +20,7 @@ import type { HrTime } from "@opentelemetry/api";
 import { SpanStatusCode, type Tracer } from "@opentelemetry/api";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import type { Logger } from "../runtime/context.ts";
 import { type Span as StoreSpan, type SpanEvent, Store } from "../store/index.ts";
 import { AttrGaldorRunID } from "./attrs.ts";
 
@@ -73,6 +74,12 @@ export interface ExporterOptions {
    * of 0 disables the timer. Defaults to 3000.
    */
   checkpointIntervalMs?: number;
+  /**
+   * Optional logger for the background checkpoint. A failed PASSIVE checkpoint
+   * is otherwise swallowed (it's best-effort and self-heals on the next tick or
+   * at shutdown); plumb a logger here to observe those failures at warn level.
+   */
+  checkpointLogger?: Logger;
 }
 
 /**
@@ -88,14 +95,19 @@ export class SQLiteSpanExporter implements SpanExporter {
   #shutdown = false;
   #timer: ReturnType<typeof setInterval> | undefined;
 
-  private constructor(store: Store, checkpointIntervalMs: number) {
+  readonly #checkpointLogger: Logger | undefined;
+
+  private constructor(store: Store, checkpointIntervalMs: number, checkpointLogger?: Logger) {
     this.#store = store;
+    this.#checkpointLogger = checkpointLogger;
     if (checkpointIntervalMs > 0) {
       this.#timer = setInterval(() => {
         try {
           this.#store.checkpoint("PASSIVE");
-        } catch {
-          /* best effort */
+        } catch (e) {
+          // Best-effort: a failed PASSIVE checkpoint self-heals on the next tick
+          // or at shutdown. Surface it if a logger was plumbed in (see #13).
+          this.#checkpointLogger?.warn("observability: wal_checkpoint failed", { error: String(e) });
         }
       }, checkpointIntervalMs);
       this.#timer.unref?.();
@@ -118,7 +130,7 @@ export class SQLiteSpanExporter implements SpanExporter {
       if (dir && dir !== ".") mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
     const store = Store.open(dbPath);
-    return new SQLiteSpanExporter(store, opts.checkpointIntervalMs ?? DEFAULT_CHECKPOINT_INTERVAL_MS);
+    return new SQLiteSpanExporter(store, opts.checkpointIntervalMs ?? DEFAULT_CHECKPOINT_INTERVAL_MS, opts.checkpointLogger);
   }
 
   /**

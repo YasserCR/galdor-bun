@@ -13,7 +13,7 @@
  * Response with `collectStream`.
  */
 
-import { type Event, EventType } from "@galdor/core/provider";
+import { type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
 import { ContentType, type Message, Role, type StopReason, type Usage } from "@galdor/core/schema";
 import { normalizeStopReason } from "./convert.ts";
 import { normalizeHTTPError, streamException } from "./errors.ts";
@@ -69,13 +69,9 @@ export async function* streamConverse(
   body: string,
   model: string,
   signal: AbortSignal | undefined,
+  timeoutMs = 0,
 ): AsyncGenerator<Event> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body,
-    ...(signal ? { signal } : {}),
-  });
+  const res = await fetchWithHeaderTimeout(url, { method: "POST", headers, body }, timeoutMs, signal);
   if (Math.floor(res.status / 100) !== 2) throw await normalizeHTTPError(res);
   if (!res.body) throw new Error("bedrock: streaming response had no body");
 

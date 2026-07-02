@@ -56,6 +56,61 @@ describe("Store", () => {
     st.close();
   });
 
+  test("statsBy rolls up counts, tokens and latency percentiles", () => {
+    const st = Store.open(":memory:");
+    st.insertSpans([
+      span({
+        spanId: "g1",
+        traceId: "t1",
+        runId: "r1",
+        name: "galdor.provider.generate",
+        startTimeUnixNano: 0n,
+        endTimeUnixNano: 100n,
+        attributes: { "galdor.provider.name": "openai", "gen_ai.request.model": "m1", "gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 20 },
+      }),
+      span({
+        spanId: "g2",
+        traceId: "t1",
+        parentSpanId: "g1",
+        name: "galdor.provider.generate",
+        statusCode: "error",
+        startTimeUnixNano: 0n,
+        endTimeUnixNano: 300n,
+        attributes: { "galdor.provider.name": "openai", "gen_ai.request.model": "m1", "gen_ai.usage.input_tokens": 5 },
+      }),
+    ]);
+    const overall = st.statsBy("overall");
+    expect(overall).toHaveLength(1);
+    expect(overall[0]?.spanCount).toBe(2);
+    expect(overall[0]?.errorCount).toBe(1);
+    expect(overall[0]?.inputTokens).toBe(15);
+    expect(overall[0]?.outputTokens).toBe(20);
+    expect(overall[0]?.latencyMaxNs).toBe(300n);
+
+    const byProvider = st.statsBy("provider");
+    expect(byProvider).toHaveLength(1);
+    expect(byProvider[0]?.key).toBe("openai");
+    expect(byProvider[0]?.spanCount).toBe(2);
+
+    const byModel = st.statsBy("model");
+    expect(byModel[0]?.key).toBe("m1");
+    st.close();
+  });
+
+  test("spansSince + maxSpanRowid advance a tail cursor", () => {
+    const st = Store.open(":memory:");
+    st.insertSpans([span({ spanId: "a", traceId: "t1", runId: "r1" })]);
+    const cur = st.maxSpanRowid();
+    const before = st.spansSince(cur);
+    expect(before.spans).toHaveLength(0); // nothing newer than the cursor
+    st.insertSpans([span({ spanId: "b", traceId: "t2", runId: "r2" })]);
+    const after = st.spansSince(cur);
+    expect(after.spans).toHaveLength(1);
+    expect(after.spans[0]?.spanId).toBe("b");
+    expect(after.cursor > cur).toBe(true);
+    st.close();
+  });
+
   test("duplicate span ids are ignored, not fatal", () => {
     const st = Store.open(":memory:");
     st.insertSpans([span({ spanId: "dup", runId: "r" })]);

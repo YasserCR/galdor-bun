@@ -7,7 +7,7 @@ import { type Book, NotFoundError, newBook, openBook, render, type Spell } from 
 describe("render", () => {
   test("substitutes {{ key }}, {{key}} and {{.key}} tokens", () => {
     const spell: Spell = { name: "t", version: "v1", template: "Summarize {{Topic}} in {{ N }} points." };
-    expect(render(spell, { Topic: "Go", N: 3 })).toBe("Summarize Go in 3 points.");
+    expect(render(spell, { Topic: "rivers", N: 3 })).toBe("Summarize rivers in 3 points.");
 
     // The dotted token form `{{.Name}}` resolves to the same key as `{{Name}}`.
     const dotted: Spell = { name: "t", version: "v1", template: "Hi {{.Name}}" };
@@ -18,9 +18,55 @@ describe("render", () => {
     expect(render({ name: "t", version: "v1", template: "Bye" })).toBe("Bye");
   });
 
-  test("a missing key throws loudly (Go missingkey=error parity)", () => {
+  test("a missing key throws loudly rather than rendering an empty string", () => {
     const spell: Spell = { name: "t", version: "v1", template: "Summarize {{Topic}} in {{N}} points." };
-    expect(() => render(spell, { Topic: "Go" })).toThrow(/missing key/);
+    expect(() => render(spell, { Topic: "rivers" })).toThrow(/missing key/);
+  });
+
+  test("resolves nested field paths", () => {
+    const spell: Spell = { name: "t", version: "v1", template: "Hi {{.user.name}} from {{.user.city}}" };
+    expect(render(spell, { user: { name: "Ada", city: "London" } })).toBe("Hi Ada from London");
+  });
+
+  test("conditionals: if/else/end", () => {
+    const spell: Spell = { name: "t", version: "v1", template: "{{if .admin}}root{{else}}guest{{end}}" };
+    expect(render(spell, { admin: true })).toBe("root");
+    expect(render(spell, { admin: false })).toBe("guest");
+    expect(render(spell, { admin: [] })).toBe("guest"); // empty array is falsey
+  });
+
+  test("ranges re-bind the dot to each element", () => {
+    const spell: Spell = { name: "t", version: "v1", template: "{{range .items}}[{{.}}]{{end}}" };
+    expect(render(spell, { items: ["a", "b", "c"] })).toBe("[a][b][c]");
+  });
+
+  test("ranges over objects of records", () => {
+    const spell: Spell = { name: "t", version: "v1", template: "{{range .users}}{{.name}};{{end}}" };
+    expect(render(spell, { users: [{ name: "Ada" }, { name: "Bo" }] })).toBe("Ada;Bo;");
+  });
+
+  test("an unterminated block throws", () => {
+    expect(() => render({ name: "t", version: "v1", template: "{{if .x}}oops" }, { x: true })).toThrow(/missing .*end/);
+  });
+
+  test("pipelines flow a value through built-in functions", () => {
+    expect(render({ name: "t", version: "v1", template: "{{.name | upper}}" }, { name: "ada" })).toBe("ADA");
+    expect(render({ name: "t", version: "v1", template: "{{.s | trim | lower}}" }, { s: "  HI  " })).toBe("hi");
+    expect(render({ name: "t", version: "v1", template: "{{.x | default \"n/a\"}}" }, { x: "" })).toBe("n/a");
+    expect(render({ name: "t", version: "v1", template: "{{.items | len}}" }, { items: [1, 2, 3] })).toBe("3");
+  });
+
+  test("custom pipeline functions can be supplied", () => {
+    const out = render(
+      { name: "t", version: "v1", template: "{{.n | double}}" },
+      { n: 21 },
+      { double: (v) => Number(v) * 2 },
+    );
+    expect(out).toBe("42");
+  });
+
+  test("an unknown pipeline function throws", () => {
+    expect(() => render({ name: "t", version: "v1", template: "{{.x | nope}}" }, { x: 1 })).toThrow(/unknown function/);
   });
 });
 

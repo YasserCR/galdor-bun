@@ -6,6 +6,7 @@ import {
   defineTool,
   executeCalls,
   InvalidInputError,
+  newTool,
   Registry,
   UnknownToolError,
 } from "./index.ts";
@@ -133,5 +134,41 @@ describe("asToolResultMessages", () => {
     expect(msgs[0]?.toolCallId).toBe("1");
     expect(messageText(msgs[0]!)).toBe('{"sum":3}');
     expect(messageText(msgs[1]!)).toBe("error: kaboom");
+  });
+});
+
+describe("newTool (non-throwing) + no-arg executeJSON", () => {
+  test("newTool returns the tool on a valid spec", () => {
+    const { tool, error } = newTool({
+      name: "ping",
+      input: z.object({}),
+      handler: () => ({ ok: true }),
+    });
+    expect(error).toBeNull();
+    expect(tool?.name()).toBe("ping");
+  });
+
+  test("newTool returns an error instead of throwing on an invalid spec", () => {
+    const { tool, error } = newTool({
+      name: "",
+      input: z.object({}),
+      handler: () => null,
+    });
+    expect(tool).toBeNull();
+    expect(error).toBeInstanceOf(Error);
+  });
+
+  test("executeJSON passes the zero value for null/empty input (no-arg tools)", async () => {
+    let called = false;
+    const noArg = defineTool({
+      name: "now",
+      input: z.object({ tz: z.string().optional() }),
+      handler: () => {
+        called = true;
+        return { t: 1 };
+      },
+    });
+    expect(await noArg.executeJSON(null)).toEqual({ t: 1 });
+    expect(called).toBe(true);
   });
 });

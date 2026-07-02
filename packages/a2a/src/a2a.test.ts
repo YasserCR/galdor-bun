@@ -36,7 +36,7 @@ function start(handler: Handler): Client {
 /** echo replays the latest user message back as an agent turn, then completes. */
 const echo = handlerFunc(async (task: Task) => {
   let said = "";
-  for (const m of task.messages) {
+  for (const m of task.history ?? []) {
     if (m.role === "user") said = messageText(m);
   }
   appendMessage(task, agentText(`echo: ${said}`));
@@ -60,8 +60,8 @@ describe("a2a", () => {
     expect(task.id).not.toBe("");
     expect(task.status.state).toBe("completed");
     // Log holds the user turn + the echoed agent turn.
-    expect(task.messages).toHaveLength(2);
-    const agentTurn = task.messages[1];
+    expect(task.history).toHaveLength(2);
+    const agentTurn = task.history![1];
     expect(agentTurn?.role).toBe("agent");
     expect(messageText(agentTurn!)).toContain("echo: hello");
   });
@@ -75,10 +75,10 @@ describe("a2a", () => {
     const got = await client.getTask(created.id);
     expect(got.id).toBe(created.id);
     expect(got.status.state).toBe("completed");
-    expect(messageText(got.messages[1]!)).toContain("echo: hi");
+    expect(messageText(got.history![1]!)).toContain("echo: hi");
   });
 
-  test("handler errors mark the task failed without an RPC error", async () => {
+  test("handler errors mark the task failed with the message in status.message", async () => {
     const client = start(
       handlerFunc(async () => {
         throw new Error("planet exploded");
@@ -87,18 +87,56 @@ describe("a2a", () => {
     // SendTask succeeds at the protocol level; the failure is in the status.
     const task = await client.sendTask({ role: "user", parts: [{ type: "text", text: "oops" }] });
     expect(task.status.state).toBe("failed");
-    expect(task.status.errorMessage).toContain("planet exploded");
+    expect(task.status.message).toBeDefined();
+    expect(messageText(task.status.message!)).toContain("planet exploded");
   });
 
   test("server auto-completes when the handler forgets the terminal state", async () => {
     const client = start(
       handlerFunc(async (task: Task) => {
         appendMessage(task, agentText("done but forgot the flag"));
-        // Intentionally leaves state at "running".
+        // Intentionally leaves state at "working".
       }),
     );
     const task = await client.sendTask({ role: "user", parts: [{ type: "text", text: "hi" }] });
     expect(task.status.state).toBe("completed");
+  });
+
+  test("input-required is preserved (not coerced to completed) and the task can be continued", async () => {
+    // The handler asks for more input on the first turn, then completes on the second.
+    const client = start(
+      handlerFunc(async (task: Task) => {
+        const userTurns = (task.history ?? []).filter((m) => m.role === "user").length;
+        if (userTurns < 2) {
+          appendMessage(task, agentText("What is your name?"));
+          task.status = { state: "input-required", message: agentText("What is your name?") };
+          return;
+        }
+        appendMessage(task, agentText("Hello!"));
+        task.status.state = "completed";
+      }),
+    );
+    const first = await client.sendTask({ role: "user", parts: [{ type: "text", text: "hi" }] });
+    expect(first.status.state).toBe("input-required");
+    // Continue the same task by reusing its id (via the taskId option).
+    const second = await client.sendTask(
+      { role: "user", parts: [{ type: "text", text: "Ada" }] },
+      { taskId: first.id },
+    );
+    expect(second.status.state).toBe("completed");
+  });
+
+  test("a handler can attach artifacts to the task", async () => {
+    const client = start(
+      handlerFunc(async (task: Task) => {
+        task.artifacts = [{ name: "result.json", parts: [{ type: "text", text: '{"ok":true}' }] }];
+        task.status.state = "completed";
+      }),
+    );
+    const task = await client.sendTask({ role: "user", parts: [{ type: "text", text: "go" }] });
+    expect(task.artifacts).toHaveLength(1);
+    expect(task.artifacts![0]?.name).toBe("result.json");
+    expect(messageText({ role: "agent", parts: task.artifacts![0]!.parts })).toContain('"ok":true');
   });
 
   test("getTask on an unknown id rejects", async () => {
@@ -118,7 +156,7 @@ describe("a2a", () => {
     const created = await client.sendTask({ role: "user", parts: [{ type: "text", text: "go" }] });
     // Full log = 1 user + 3 agent = 4 messages.
     const got = await client.getTask(created.id, 2);
-    expect(got.messages).toHaveLength(2);
+    expect(got.history).toHaveLength(2);
   });
 
   test("server rejects an over-cap request body", async () => {
@@ -210,5 +248,20 @@ describe("a2a protections", () => {
     const resp = await a2a.fetch(req);
     const reply = (await resp.json()) as { error?: { code: number } };
     expect(reply.error?.code).toBe(ERR_PARSE_ERROR);
+  });
+
+  test("a custom fetch is used for requests (HTTP transport customization)", async () => {
+    const seen: string[] = [];
+    const card: AgentCard = { name: "custom", description: "d", url: "http://agent.invalid", version: "1", capabilities: {}, skills: [] };
+    const customFetch = async (url: string): Promise<Response> => {
+      seen.push(url);
+      return new Response(JSON.stringify(card), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    // timeoutMs: 0 disables the built-in deadline so a caller-supplied client
+    // has full control (it could run longer than the default 60s).
+    const client = new Client("http://agent.invalid", { fetch: customFetch, timeoutMs: 0 });
+    const got = await client.fetchAgentCard();
+    expect(got.name).toBe("custom");
+    expect(seen).toEqual([`http://agent.invalid${AGENT_CARD_PATH}`]);
   });
 });

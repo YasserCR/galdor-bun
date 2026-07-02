@@ -14,10 +14,12 @@ import {
   type Capabilities,
   classify,
   type Event,
+  fetchWithHeaderTimeout,
   type Provider,
   type Request,
   type Response,
   type RunContext,
+  validateRequest,
 } from "@galdor/core/provider";
 import { buildRequest, extractStructuredOutput, type MessageResponse, responseFromWire } from "./convert.ts";
 import { normalizeHTTPError } from "./errors.ts";
@@ -37,6 +39,13 @@ export interface Config {
   apiVersion?: string;
   /** Suffix appended to the default user-agent when non-empty. */
   userAgent?: string;
+  /**
+   * Response-header timeout in milliseconds: abort if the server doesn't return
+   * headers in time. Streaming bodies are NOT cut off once headers arrive.
+   * Defaults to 60000 (60 s); `0` disables it. Also settable via
+   * `LLM_HTTP_TIMEOUT` through providerset.
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -51,6 +60,7 @@ export class AnthropicProvider implements Provider {
   readonly #baseURL: string;
   readonly #apiVersion: string;
   readonly #userAgent: string;
+  readonly #timeoutMs: number;
 
   /**
    * Create a provider from the given {@link Config}.
@@ -63,6 +73,7 @@ export class AnthropicProvider implements Provider {
     this.#baseURL = (cfg.baseURL || DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.#apiVersion = cfg.apiVersion || DEFAULT_API_VERSION;
     this.#userAgent = cfg.userAgent ?? "";
+    this.#timeoutMs = cfg.timeoutMs ?? 60_000;
   }
 
   /** @returns The provider's stable identifier, `"anthropic"`. */
@@ -108,24 +119,27 @@ export class AnthropicProvider implements Provider {
    * @throws {APIError} On a non-2xx status or when the response body cannot be decoded.
    */
   async generate(req: Request, ctx?: RunContext): Promise<Response> {
+    const capErr = validateRequest(this.capabilities(), req);
+    if (capErr) throw capErr;
     const wire = buildRequest(req, false);
-    const res = await fetch(`${this.#baseURL}/v1/messages`, {
-      method: "POST",
-      headers: this.#headers(),
-      body: JSON.stringify(wire),
-      ...(ctx?.signal ? { signal: ctx.signal } : {}),
-    });
+    const res = await fetchWithHeaderTimeout(
+      `${this.#baseURL}/v1/messages`,
+      { method: "POST", headers: this.#headers(), body: JSON.stringify(wire) },
+      this.#timeoutMs,
+      ctx?.signal,
+    );
     if (Math.floor(res.status / 100) !== 2) throw await normalizeHTTPError(res);
 
+    const rawBytes = new Uint8Array(await res.arrayBuffer());
     let body: MessageResponse;
     try {
-      body = (await res.json()) as MessageResponse;
+      body = JSON.parse(new TextDecoder().decode(rawBytes)) as MessageResponse;
     } catch (e) {
       throw classify(
         new APIError({ kind: "server", provider: PROVIDER_NAME, statusCode: res.status, message: `decode response: ${(e as Error).message}` }),
       );
     }
-    let out = responseFromWire(body);
+    let out = responseFromWire(body, rawBytes);
     if (req.responseFormat?.type === "json_schema") out = extractStructuredOutput(out, req.responseFormat.name);
     return out;
   }
@@ -138,8 +152,10 @@ export class AnthropicProvider implements Provider {
    * @returns An async iterable of {@link Event}s ending with a message-stop event.
    */
   stream(req: Request, ctx?: RunContext): AsyncIterable<Event> {
+    const capErr = validateRequest(this.capabilities(), req);
+    if (capErr) throw capErr;
     const wire = buildRequest(req, true);
-    return streamMessages(`${this.#baseURL}/v1/messages`, this.#headers(), wire, ctx?.signal);
+    return streamMessages(`${this.#baseURL}/v1/messages`, this.#headers(), wire, ctx?.signal, this.#timeoutMs);
   }
 }
 

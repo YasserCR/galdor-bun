@@ -316,3 +316,5 @@ export {
   type RetryConfig,
 } from "./retry.ts";
 export { stripThinkingBlocks, extractThinkingBlocks } from "./strip-thinking.ts";
+export { generateStructured, type GenerateStructuredOptions } from "./structured.ts";
+export { fetchWithHeaderTimeout } from "./http.ts";

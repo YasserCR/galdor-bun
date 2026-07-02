@@ -44,3 +44,5 @@ export {
 export { loadDataset, saveDataset, validateDataset } from "./loader.ts";
 
 export { run } from "./runner.ts";
+
+export { formatJSON, formatSummary, printSummary, type Writer, writeJSON } from "./report.ts";

@@ -62,6 +62,11 @@ describe("AnthropicProvider.generate", () => {
     expect(resp.message.toolCalls?.[0]).toEqual({ id: "t1", name: "add", arguments: { a: 1, b: 2 } });
     expect(resp.stopReason).toBe("tool_use");
     expect(resp.usage.inputTokens).toBe(10);
+
+    // providerRaw passthrough: the untouched response bytes are attached.
+    expect(resp.providerRaw).toBeInstanceOf(Uint8Array);
+    const rawDecoded = JSON.parse(new TextDecoder().decode(resp.providerRaw!));
+    expect(rawDecoded.id).toBe("msg_1");
   });
 
   test("maps a 429 to a typed RateLimitError", async () => {
@@ -99,6 +104,24 @@ describe("AnthropicProvider.stream", () => {
     const resp = await collectStream(p.stream({ model: "m", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }));
     expect(messageText(resp.message)).toBe("hello world");
     expect(resp.stopReason).toBe("end_turn");
+  });
+
+  test("picks up input_tokens from message_delta and passes an unknown stop_reason through as-is", async () => {
+    const sse = [
+      `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { model: "claude-haiku-4-5", usage: { input_tokens: 3 } } })}\n\n`,
+      `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text" } })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } })}\n\n`,
+      // message_delta revises input_tokens upward and reports a stop_reason the
+      // adapter doesn't special-case: both must survive to the terminal event.
+      `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "model_context_window_exceeded" }, usage: { input_tokens: 11, output_tokens: 2 } })}\n\n`,
+      `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+    ].join("");
+
+    const url = serve(() => new Response(sse, { headers: { "content-type": "text/event-stream" } }));
+    const p = newAnthropic({ apiKey: "sk-test", baseURL: url });
+    const resp = await collectStream(p.stream({ model: "m", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }));
+    expect(resp.usage.inputTokens).toBe(11); // revised by message_delta, not stuck at 3
+    expect(resp.stopReason as string).toBe("model_context_window_exceeded"); // passed through, not coerced to end_turn
   });
 
   test("accumulates thinking_delta + signature_delta into a thinking ContentPart", async () => {

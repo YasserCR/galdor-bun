@@ -10,7 +10,9 @@
   "dependencies": {
     "@galdor/core": "workspace:*",
     "@galdor/mcp": "workspace:*",
+    "@galdor/memory-sqlite": "workspace:*",
+    "@galdor/providerset": "workspace:*",
     "zod": "^4.0.0"
   },
-  "version": "0.1.0"
+  "version": "0.3.0"
 }

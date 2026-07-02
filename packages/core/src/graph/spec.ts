@@ -15,6 +15,17 @@
 
 import type { CompiledGraph } from "./graph.ts";
 
+/** One registered node in a graph's topology. */
+export interface NodeSpec {
+  /** The node's name. */
+  name: string;
+  /**
+   * Whether the node is gated by {@link Graph.interruptBefore} — the runtime
+   * pauses just before executing it. Omitted (falsey) for ordinary nodes.
+   */
+  interrupt?: boolean;
+}
+
 /** One static (unconditional) transition from one node to another. */
 export interface EdgeSpec {
   /** Source node name (or the START sentinel for the entry edge). */
@@ -44,8 +55,8 @@ export interface ConditionalEdgeSpec {
 export interface GraphSpec {
   /** Name of the first node executed after START. */
   entry: string;
-  /** Every registered node, sorted for stable output. */
-  nodes: string[];
+  /** Every registered node, sorted by name for stable output. */
+  nodes: NodeSpec[];
   /** Static edges, including the START → entry edge, sorted by source. */
   edges: EdgeSpec[];
   /** Router-driven edges, sorted by source. */
@@ -62,7 +73,9 @@ export interface GraphSpec {
  * @returns the graph's topology as a plain JSON-able object.
  */
 export function inspectGraph<S>(g: CompiledGraph<S>): GraphSpec {
-  const nodes = [...g.nodes.keys()].sort();
+  const nodes: NodeSpec[] = [...g.nodes.keys()].sort().map((name) =>
+    g.interruptBefore.has(name) ? { name, interrupt: true } : { name },
+  );
 
   const edges: EdgeSpec[] = [...g.staticEdges.entries()]
     .map(([from, to]) => ({ from, to }))

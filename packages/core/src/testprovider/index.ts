@@ -54,10 +54,28 @@ export class ScriptExhaustedError extends Error {
 type Step = { response: Response } | { error: unknown };
 
 /**
+ * One entry of an ordered {@link TestProviderOptions.script | script}: exactly
+ * one of the fields is set. Unlike the `responses`/`jsonResponses`/`errors`
+ * option arrays (which are assembled in a fixed group order), `script` entries
+ * are played back in declaration order, so a test can interleave a response, an
+ * error, then another response and get them back in that sequence.
+ */
+export type ScriptStep =
+  /** A scripted text response. */
+  | { response: string }
+  /** A scripted response whose text is `JSON.stringify(json)`. */
+  | { json: unknown }
+  /** A scripted error thrown at the call boundary. */
+  | { error: unknown };
+
+/**
  * Construction options for a {@link TestProvider}.
  *
- * The script is assembled in a fixed order: text {@link TestProviderOptions.responses | responses}
- * first, then {@link TestProviderOptions.jsonResponses | jsonResponses}, then
+ * The script is assembled in this order: an explicit
+ * {@link TestProviderOptions.script | script} (in declaration order, allowing
+ * responses and errors to interleave), then — for backward compatibility — text
+ * {@link TestProviderOptions.responses | responses}, then
+ * {@link TestProviderOptions.jsonResponses | jsonResponses}, then
  * {@link TestProviderOptions.errors | errors}.
  */
 export interface TestProviderOptions {
@@ -65,6 +83,12 @@ export interface TestProviderOptions {
   name?: string;
   /** Capabilities reported by {@link TestProvider.capabilities}. */
   capabilities?: Capabilities;
+  /**
+   * Ordered mix of responses and errors, played back in declaration order.
+   * Use this when the order matters — e.g. `response`, then `error`, then
+   * `response` across three calls. Appended before the group arrays below.
+   */
+  script?: ScriptStep[];
   /** Scripted text responses, in declaration order. */
   responses?: string[];
   /** Scripted JSON responses — each value is JSON-encoded into the text. */
@@ -129,7 +153,15 @@ export class TestProvider implements Provider {
     this.#name = opts.name ?? "test";
     this.#caps = opts.capabilities ?? defaultCaps();
 
-    // Build the script in a fixed order: text responses, then JSON responses,
+    // An explicit `script` plays back in declaration order, letting responses
+    // and errors interleave (response → error → response). The group arrays
+    // below are appended after it for backward compatibility.
+    for (const step of opts.script ?? []) {
+      if ("error" in step) this.#script.push({ error: step.error });
+      else if ("json" in step) this.#script.push({ response: textResponse(JSON.stringify(step.json)) });
+      else this.#script.push({ response: textResponse(step.response) });
+    }
+    // Build the rest in a fixed order: text responses, then JSON responses,
     // then errors, each appended in declaration order.
     for (const t of opts.responses ?? []) {
       this.#script.push({ response: textResponse(t) });

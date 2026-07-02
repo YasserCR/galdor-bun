@@ -392,8 +392,23 @@ export class StdioTransport implements Transport {
   constructor(readable: Readable, writable: Writable) {
     this.#writable = writable;
     readable.on("data", (chunk: Buffer | string) => this.#onData(chunk));
-    readable.on("end", () => this.#frames.close());
+    readable.on("end", () => this.#flushAndClose());
     readable.on("error", () => this.#frames.close());
+  }
+
+  /**
+   * On EOF, emit any buffered remainder that never received a trailing newline
+   * as a final frame before closing — a peer that writes one last message and
+   * closes without a newline must not have that message silently dropped.
+   */
+  #flushAndClose(): void {
+    if (!this.#closed && !this.#frames.closed) {
+      let line = this.#acc;
+      this.#acc = "";
+      if (line.endsWith("\r")) line = line.slice(0, -1);
+      if (line.length > 0 && frameByteLength(line) <= maxMessageBytes) this.#frames.send(line);
+    }
+    this.#frames.close();
   }
 
   #onData(chunk: Buffer | string): void {
@@ -527,8 +542,11 @@ function serveHttp(
   return serveHttpNode(port, handler);
 }
 
-/** The `node:http` arm of {@link serveHttp}. */
-function serveHttpNode(port: number, handler: FetchHandler): HttpServerHandle {
+/**
+ * The `node:http` arm of {@link serveHttp}. Exported for in-package tests; not
+ * re-exported from the package entry point, so it is not part of the public API.
+ */
+export function serveHttpNode(port: number, handler: FetchHandler): HttpServerHandle {
   const server = createServer((nodeReq, nodeRes) => {
     void driveNodeRequest(nodeReq, nodeRes, handler);
   });
@@ -541,12 +559,21 @@ function serveHttpNode(port: number, handler: FetchHandler): HttpServerHandle {
   // correct immediately, and refine it (for an ephemeral 0) once listening. Expose
   // `ready` so callers can await the OS-assigned port for the ephemeral case.
   let boundPort = port;
-  const ready = new Promise<void>((resolve) => {
+  const ready = new Promise<void>((resolve, reject) => {
     server.once("listening", () => {
       boundPort = (server.address() as AddressInfo | null)?.port ?? boundPort;
       resolve();
     });
+    // Without an 'error' listener, a bind failure (EADDRINUSE, EACCES, …) emits
+    // an unhandled 'error' that crashes the whole process. Reject `ready` instead
+    // so a port conflict is a catchable error, not a host crash.
+    server.once("error", reject);
   });
+  // Safety net: a caller that never awaits `ready` (e.g. a fixed-port server it
+  // assumes binds) must not turn a bind failure into an unhandled rejection that
+  // crashes the host. This no-op marks it handled; awaiting `ready` still observes
+  // the rejection (handlers compose).
+  void ready.catch(() => {});
   server.listen(port);
   return {
     get port(): number {
@@ -1106,20 +1133,31 @@ function normalizeReplyBody(raw: string): string {
  * request. A request/response client: it does not handle server-initiated
  * requests.
  */
+/** A `fetch`-compatible function, so callers can inject a custom HTTP client. */
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+/** Options for {@link StreamableHTTPClientTransport.create}. */
+export interface StreamableHTTPClientOptions {
+  /** Override the `fetch` used for requests (custom agent, auth, proxy, retries). Defaults to global `fetch`. */
+  fetch?: FetchLike;
+}
+
 export class StreamableHTTPClientTransport implements Transport {
   readonly #url: string;
+  readonly #fetch: FetchLike;
   // Bounded so a burst of concurrent replies applies backpressure on send rather
   // than growing the queue without bound; the dispatch loop drains it.
   readonly #replies = new BoundedFrameChannel(maxBufferedReplies);
   #sessionID = "";
   #closed = false;
 
-  private constructor(url: string) {
+  private constructor(url: string, fetchImpl: FetchLike) {
     this.#url = url;
+    this.#fetch = fetchImpl;
   }
 
   /** Validate `rawURL` (absolute http/https) and construct the transport. */
-  static create(rawURL: string): StreamableHTTPClientTransport {
+  static create(rawURL: string, opts: StreamableHTTPClientOptions = {}): StreamableHTTPClientTransport {
     let u: URL;
     try {
       u = new URL(rawURL);
@@ -1130,7 +1168,7 @@ export class StreamableHTTPClientTransport implements Transport {
       throw new Error(`mcp: url scheme must be http or https, got ${JSON.stringify(u.protocol)}`);
     }
     if (!u.host) throw new Error(`mcp: url has no host: ${JSON.stringify(rawURL)}`);
-    return new StreamableHTTPClientTransport(rawURL);
+    return new StreamableHTTPClientTransport(rawURL, opts.fetch ?? ((url, init) => fetch(url, init)));
   }
 
   async send(msg: unknown, signal?: AbortSignal): Promise<void> {
@@ -1147,7 +1185,7 @@ export class StreamableHTTPClientTransport implements Transport {
       body: JSON.stringify(msg),
     };
     if (signal) init.signal = signal;
-    const res = await fetch(this.#url, init);
+    const res = await this.#fetch(this.#url, init);
 
     const got = res.headers.get("Mcp-Session-Id");
     if (got && !this.#sessionID) this.#sessionID = got;

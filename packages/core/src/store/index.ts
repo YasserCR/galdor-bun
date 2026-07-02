@@ -25,7 +25,24 @@
 import { createRequire } from "node:module";
 import type { SqliteDriver } from "./driver.ts";
 
+export type { SqlParam, SqliteDriver, SqliteStatement } from "./driver.ts";
+
 const require = createRequire(import.meta.url);
+
+/**
+ * Open a backend-appropriate {@link SqliteDriver} for `path`, selecting
+ * `bun:sqlite` under Bun and `node:sqlite` elsewhere.
+ *
+ * Exposed for other packages (e.g. the SQLite memory store) that need a raw
+ * synchronous SQLite connection without the span-store schema. No PRAGMAs are
+ * applied; the caller configures the connection.
+ *
+ * @param path - Filesystem path, or `":memory:"` for a transient database.
+ * @returns A ready {@link SqliteDriver}.
+ */
+export function openSqliteDriver(path: string): SqliteDriver {
+  return selectDriver(path);
+}
 
 /** True when running under the Bun runtime; false under Node (and elsewhere). */
 const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
@@ -428,6 +445,99 @@ export class Store {
   }
 
   /**
+   * Roll up span metrics: span/error counts, token sums, and latency
+   * percentiles, grouped as requested.
+   *
+   *  - `"overall"` — a single row over every span (key `""`).
+   *  - `"provider"` — one row per `galdor.provider.name`, over provider spans.
+   *  - `"model"` — one row per `gen_ai.request.model`, over provider spans.
+   *
+   * Provider/model groupings exclude non-provider spans (graph, tool) so their
+   * latency percentiles aren't diluted. Rows are sorted by key.
+   *
+   * @param by - The grouping. Defaults to `"overall"`.
+   * @returns One {@link Stats} row per group.
+   */
+  statsBy(by: "overall" | "provider" | "model" = "overall"): Stats[] {
+    if (by === "overall") {
+      const rows = this.#db
+        .prepare(
+          `SELECT name, attrs_json, status_code,
+                  end_time_unix_nano - start_time_unix_nano AS dur
+           FROM spans`,
+        )
+        .all<StatRow>();
+      return [statsFromRows("", rows)];
+    }
+    const attrKey = by === "provider" ? "galdor.provider.name" : "gen_ai.request.model";
+    const rows = this.#db
+      .prepare(
+        `SELECT name, attrs_json, status_code,
+                end_time_unix_nano - start_time_unix_nano AS dur
+         FROM spans
+         WHERE name IN ('galdor.provider.generate', 'galdor.provider.stream')`,
+      )
+      .all<StatRow>();
+    const groups = new Map<string, StatRow[]>();
+    for (const r of rows) {
+      const attrs = r.attrs_json && r.attrs_json !== "{}" ? JSON.parse(r.attrs_json) : {};
+      const key = attrs[attrKey];
+      if (typeof key !== "string" || key === "") continue;
+      const bucket = groups.get(key);
+      if (bucket) bucket.push(r);
+      else groups.set(key, [r]);
+    }
+    return [...groups.entries()]
+      .map(([key, rs]) => statsFromRows(key, rs))
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  }
+
+  /**
+   * Fetch spans ingested after a rowid cursor, in ingestion order, with the new
+   * cursor (the largest rowid returned). Powers `scry tail` and the SSE feed.
+   *
+   * The cursor is the rowid (ingestion order), not start_time: a long parent
+   * span starts first but is exported on END, so a start-time cursor would skip
+   * it. rowid is monotonic in ingestion order, so nothing is missed.
+   *
+   * @param afterRowid - Return spans with rowid greater than this.
+   * @param limit - Maximum spans to return (default 100).
+   * @returns The new spans and the advanced cursor.
+   */
+  spansSince(afterRowid: bigint, limit = 100): { spans: Span[]; cursor: bigint } {
+    if (limit <= 0) limit = 100;
+    const rows = this.#db
+      .prepare(
+        `SELECT rowid AS rid, span_id, trace_id, parent_span_id, name,
+                start_time_unix_nano, end_time_unix_nano,
+                status_code, status_message, attrs_json, events_json, run_id
+         FROM spans
+         WHERE rowid > ?
+         ORDER BY rowid ASC
+         LIMIT ?`,
+      )
+      .all<SpanRow & { rid: bigint }>(afterRowid, limit);
+    let cursor = afterRowid;
+    const spans: Span[] = [];
+    for (const r of rows) {
+      if (r.rid > cursor) cursor = r.rid;
+      spans.push(scanSpan(r));
+    }
+    return { spans, cursor };
+  }
+
+  /**
+   * Largest rowid in the store, or `0n` when empty. Callers seed a `spansSince`
+   * cursor with this to skip historical spans.
+   *
+   * @returns The maximum span rowid.
+   */
+  maxSpanRowid(): bigint {
+    const row = this.#db.prepare(`SELECT MAX(rowid) AS m FROM spans`).get<{ m: bigint | null }>();
+    return row?.m ?? 0n;
+  }
+
+  /**
    * Fold the write-ahead log back into the main database file.
    *
    * @param mode - The SQLite WAL checkpoint mode to use; defaults to `"PASSIVE"`.
@@ -437,6 +547,85 @@ export class Store {
     if (this.#inMemory) return;
     this.#db.exec(`PRAGMA wal_checkpoint(${mode})`);
   }
+}
+
+/**
+ * A rolled-up metrics summary for one grouping (overall, a provider, a model).
+ * All counts derive from the same scan so the values are mutually consistent.
+ */
+export interface Stats {
+  /** Grouping value: `""` for overall, else the provider/model name. */
+  key: string;
+  /** Total spans in the group. */
+  spanCount: number;
+  /** Spans with an error status. */
+  errorCount: number;
+  /** Sum of `gen_ai.usage.input_tokens`, when present. */
+  inputTokens: number;
+  /** Sum of `gen_ai.usage.output_tokens`, when present. */
+  outputTokens: number;
+  /** 50th percentile of (end − start), nanoseconds. */
+  latencyP50Ns: bigint;
+  /** 95th percentile, nanoseconds. */
+  latencyP95Ns: bigint;
+  /** 99th percentile, nanoseconds. */
+  latencyP99Ns: bigint;
+  /** Maximum duration, nanoseconds. */
+  latencyMaxNs: bigint;
+}
+
+/** One row scanned for the metrics rollup. */
+interface StatRow {
+  name: string;
+  attrs_json: string;
+  status_code: string;
+  dur: bigint;
+}
+
+/** Reduce a set of rows into a single {@link Stats} keyed by `key`. */
+function statsFromRows(key: string, rows: StatRow[]): Stats {
+  const out: Stats = {
+    key,
+    spanCount: 0,
+    errorCount: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    latencyP50Ns: 0n,
+    latencyP95Ns: 0n,
+    latencyP99Ns: 0n,
+    latencyMaxNs: 0n,
+  };
+  const durations: bigint[] = [];
+  for (const r of rows) {
+    out.spanCount++;
+    if (normalizeStatus(r.status_code) === "error") out.errorCount++;
+    if (r.dur > 0n) durations.push(r.dur);
+    const attrs = r.attrs_json && r.attrs_json !== "{}" ? (JSON.parse(r.attrs_json) as Record<string, unknown>) : {};
+    const inTok = attrs["gen_ai.usage.input_tokens"];
+    if (typeof inTok === "number") out.inputTokens += Math.trunc(inTok);
+    const outTok = attrs["gen_ai.usage.output_tokens"];
+    if (typeof outTok === "number") out.outputTokens += Math.trunc(outTok);
+  }
+  if (durations.length > 0) {
+    durations.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    out.latencyP50Ns = percentile(durations, 0.5);
+    out.latencyP95Ns = percentile(durations, 0.95);
+    out.latencyP99Ns = percentile(durations, 0.99);
+    out.latencyMaxNs = durations[durations.length - 1]!;
+  }
+  return out;
+}
+
+/** Nearest-rank percentile of a sorted slice. */
+function percentile(sorted: bigint[], p: number): bigint {
+  const n = sorted.length;
+  if (n === 0) return 0n;
+  if (p <= 0) return sorted[0]!;
+  if (p >= 1) return sorted[n - 1]!;
+  let rank = Math.ceil(p * n);
+  if (rank < 1) rank = 1;
+  if (rank > n) rank = n;
+  return sorted[rank - 1]!;
 }
 
 function scanSpan(r: SpanRow): Span {

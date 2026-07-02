@@ -36,6 +36,26 @@ const MAX_REDIRECTS = 10;
 /** HTTP status codes that request a redirect to the `Location` header. */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
+/** A `fetch`-compatible function, so callers can inject a custom HTTP client. */
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+/** Construction options for {@link Client}. */
+export interface ClientOptions {
+  /**
+   * Override the `fetch` used for every request — a custom agent, auth wrapper,
+   * proxy, or retry layer. Same-host redirect confinement and the body cap still
+   * apply. Defaults to the global `fetch`.
+   */
+  fetch?: FetchLike;
+  /**
+   * Per-request deadline in milliseconds, combined with any caller signal.
+   * Defaults to 60000. Raise it to allow longer requests, or set 0 to disable
+   * the built-in deadline entirely so a caller-supplied signal has full control
+   * (including extending past the default 60s).
+   */
+  timeoutMs?: number;
+}
+
 /** Options for {@link Client.sendTask}. */
 export interface SendOptions {
   /** Id of an existing task to continue (multi-turn conversation). */
@@ -58,6 +78,8 @@ export interface SendOptions {
  */
 export class Client {
   private readonly baseURL: string;
+  private readonly fetchImpl: FetchLike;
+  private readonly timeoutMs: number;
   private id = 0;
 
   /**
@@ -69,9 +91,12 @@ export class Client {
 
   /**
    * @param baseURL - The agent's base URL; any trailing slashes are stripped.
+   * @param opts - Optional custom `fetch` and per-request `timeoutMs`.
    */
-  constructor(baseURL: string) {
+  constructor(baseURL: string, opts: ClientOptions = {}) {
     this.baseURL = baseURL.replace(/\/+$/, "");
+    this.fetchImpl = opts.fetch ?? ((url, init) => fetch(url, init));
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   /**
@@ -84,7 +109,7 @@ export class Client {
    */
   async fetchAgentCard(signal?: AbortSignal): Promise<AgentCard> {
     const url = this.agentCardURL ?? this.baseURL + AGENT_CARD_PATH;
-    const resp = await sameHostFetch(url, { method: "GET" }, signal);
+    const resp = await sameHostFetch(url, { method: "GET" }, signal, this.fetchImpl, this.timeoutMs);
     const raw = await readCapped(resp);
     if (resp.status < 200 || resp.status >= 300) {
       throw new A2AError(`a2a: agent card HTTP ${resp.status}: ${raw}`);
@@ -161,6 +186,8 @@ export class Client {
         body,
       },
       signal,
+      this.fetchImpl,
+      this.timeoutMs,
     );
     const raw = await readCapped(resp);
     if (resp.status < 200 || resp.status >= 300) {
@@ -200,13 +227,17 @@ async function sameHostFetch(
   url: string,
   init: RequestInit,
   signal: AbortSignal | undefined,
+  fetchImpl: FetchLike = (u, i) => fetch(u, i),
+  timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<Response> {
-  const timeout = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  // A positive timeout installs a default deadline; 0 disables it so a
+  // caller-supplied signal alone controls the deadline (and can extend it).
+  const timeout = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+  const combined = signal && timeout ? AbortSignal.any([signal, timeout]) : (signal ?? timeout);
 
   let current = url;
   for (let hop = 0; ; hop++) {
-    const resp = await fetch(current, { ...init, redirect: "manual", signal: combined });
+    const resp = await fetchImpl(current, { ...init, redirect: "manual", ...(combined ? { signal: combined } : {}) });
     if (!REDIRECT_STATUSES.has(resp.status)) {
       return resp;
     }

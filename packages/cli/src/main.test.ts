@@ -90,12 +90,12 @@ describe("weave", () => {
     expect(r.stdout).toContain("check -> {deny:__end__, ok:approve}");
   });
 
-  test("reports no topology and exits 0 when none was recorded", async () => {
+  test("reports no topology and exits 1 when none was recorded", async () => {
     const db = join(workDir, "weave-empty.db");
     Store.open(db).close();
     const r = await runCLI(["weave", "ghost", "--db", db]);
-    expect(r.code).toBe(0);
-    expect(r.stdout).toContain("no graph topology recorded for run ghost");
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('no graph topology recorded for run "ghost"');
   });
 
   test("missing run-id is a usage error (exit 64)", async () => {
@@ -168,5 +168,291 @@ describe("council", () => {
   test("a missing --config is a usage error (exit 64)", async () => {
     const r = await runCLI(["council", "--model", "mock", "hi"]);
     expect(r.code).toBe(64);
+  });
+});
+
+describe("doctor", () => {
+  test("passes and exits 0 when the trace store dir is writable", async () => {
+    const r = await runCLI(["doctor"], { GALDOR_DB: join(workDir, "doc/traces.db") });
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("galdor doctor");
+    expect(r.stdout).toContain("✓ trace store");
+    expect(r.stdout).toContain("is writable");
+  });
+
+  test("fails (exit 1) when the trace store location is not writable", async () => {
+    const r = await runCLI(["doctor"], { GALDOR_DB: "/nonexistent-root-xyz/sub/traces.db" });
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("✗ trace store");
+    expect(r.stderr).toContain("one or more checks failed");
+  });
+
+  test("--help prints usage and exits 0 without touching the DB", async () => {
+    const r = await runCLI(["doctor", "--help"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("galdor doctor");
+  });
+});
+
+describe("version", () => {
+  test("-v prints the version", async () => {
+    const r = await runCLI(["-v"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("galdor ");
+  });
+});
+
+describe("weave (svg/json/check)", () => {
+  async function seedWeaveDB(name: string): Promise<string> {
+    const db = join(workDir, name);
+    const st = Store.open(db);
+    const g = new Graph<{ n: number }>()
+      .addNode("check", (s) => s)
+      .addNode("approve", (s) => s)
+      .addEdge(START, "check")
+      .addConditionalEdges("check", () => "ok", { ok: "approve", deny: END })
+      .addEdge("approve", END)
+      .compile();
+    st.setGraphSpec("run-1", JSON.stringify(g.inspect()));
+    st.checkpoint("TRUNCATE");
+    st.close();
+    return db;
+  }
+
+  test("--check validates a well-formed topology (exit 0)", async () => {
+    const db = await seedWeaveDB("weave-check.db");
+    const r = await runCLI(["weave", "run-1", "--db", db, "--check"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("topology OK: 2 node(s), 2 static + 1 conditional edge(s)");
+  });
+
+  test("--format json emits the raw spec", async () => {
+    const db = await seedWeaveDB("weave-json.db");
+    const r = await runCLI(["weave", "run-1", "--db", db, "--format", "json"]);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout).entry).toBe("check");
+  });
+
+  test("--format svg writes an SVG to -o FILE", async () => {
+    const db = await seedWeaveDB("weave-svg.db");
+    const out = join(workDir, "topo.svg");
+    const r = await runCLI(["weave", "run-1", "--db", db, "--format", "svg", "-o", out]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toContain(`wrote ${out}`);
+    const { readFileSync } = await import("node:fs");
+    expect(readFileSync(out, "utf8")).toContain("<svg");
+  });
+
+  test("open failure exits 70", async () => {
+    const r = await runCLI(["weave", "run-1", "--db", "/no/such/dir/x.db"]);
+    expect(r.code).toBe(70);
+  });
+});
+
+describe("spellbook", () => {
+  let spellsDir: string;
+  beforeAll(async () => {
+    const { mkdirSync } = await import("node:fs");
+    spellsDir = join(workDir, "spells");
+    mkdirSync(join(spellsDir, "greet"), { recursive: true });
+    await writeFile(join(spellsDir, "greet", "v1.md"), "Hello {{.name}} v1");
+    await writeFile(join(spellsDir, "greet", "v2.md"), "Hi {{.name}}!! v2");
+  });
+
+  test("list uses $GALDOR_SPELLBOOK by default", async () => {
+    const r = await runCLI(["spellbook", "list"], { GALDOR_SPELLBOOK: spellsDir });
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("greet");
+    expect(r.stdout).toContain("v2");
+  });
+
+  test("render interpolates --data", async () => {
+    const r = await runCLI(["spellbook", "render", "greet", "v1", "--dir", spellsDir, "--data", '{"name":"Ada"}']);
+    expect(r.code).toBe(0);
+    expect(r.stdout.trim()).toBe("Hello Ada v1");
+  });
+
+  test("diff compares two versions", async () => {
+    const r = await runCLI(["spellbook", "diff", "greet", "v1", "v2", "--dir", spellsDir]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("--- greet@v1");
+    expect(r.stdout).toContain("+++ greet@v2");
+    expect(r.stdout).toContain("- Hello {{.name}} v1");
+    expect(r.stdout).toContain("+ Hi {{.name}}!! v2");
+  });
+
+  test("a missing spell exits 1", async () => {
+    const r = await runCLI(["spellbook", "show", "nope", "--dir", spellsDir]);
+    expect(r.code).toBe(1);
+  });
+});
+
+describe("mcp", () => {
+  test("ls lists the builtin tools of a stdio server", async () => {
+    const r = await runCLI([
+      "mcp",
+      "ls",
+      "--",
+      process.execPath,
+      MAIN,
+      "mcp",
+      "serve",
+      "--base-dir",
+      "/tmp",
+      "--allow-host",
+      "example.com",
+    ]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("galdor-builtins");
+    for (const t of ["time", "math", "http_get", "file_read"]) expect(r.stdout).toContain(t);
+  });
+
+  test("call invokes a builtin over stdio", async () => {
+    const r = await runCLI([
+      "mcp",
+      "call",
+      "math",
+      '{"op":"add","a":2,"b":3}',
+      "--",
+      process.execPath,
+      MAIN,
+      "mcp",
+      "serve",
+    ]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('"result":5');
+  });
+
+  test("an unknown subcommand is a usage error (exit 64)", async () => {
+    const r = await runCLI(["mcp", "bogus"]);
+    expect(r.code).toBe(64);
+  });
+});
+
+describe("scry tail interval", () => {
+  test("rejects a sub-10ms interval (exit 64)", async () => {
+    const db = join(workDir, "tail.db");
+    Store.open(db).close();
+    const r = await runCLI(["scry", "tail", "--db", db, "--interval", "5ms"]);
+    expect(r.code).toBe(64);
+    expect(r.stderr).toContain("interval too small");
+  });
+
+  test("rejects a non-duration interval (exit 64)", async () => {
+    const db = join(workDir, "tail.db");
+    Store.open(db).close();
+    const r = await runCLI(["scry", "tail", "--db", db, "--interval", "abc"]);
+    expect(r.code).toBe(64);
+    expect(r.stderr).toContain("invalid --interval");
+  });
+});
+
+describe("config-driven verbs (YAML version: 1)", () => {
+  test("cast runs a ReAct agent from a YAML agent block", async () => {
+    const srv = mockOpenAI(["done from cast"]);
+    const cfg = join(workDir, "agent.yaml");
+    await writeFile(
+      cfg,
+      ["version: 1", "agent:", "  provider: openai", "  model: mock", `  base_url: ${srv.baseURL}`, "  system: be terse"].join("\n"),
+    );
+    try {
+      const r = await runCLI(["cast", "-c", cfg, "hi"], { OPENAI_API_KEY: "dummy" });
+      expect(r.code).toBe(0);
+      expect(r.stdout.trim()).toBe("done from cast");
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test("cast runs an OpenAI-compatible alias (groq) via providerset", async () => {
+    // Aliases (and the native google/bedrock adapters) are reachable now that
+    // the CLI resolves providers through @galdor/providerset, not just
+    // anthropic/openai. The alias routes to the OpenAI adapter with our base_url.
+    const srv = mockOpenAI(["done via groq"]);
+    const cfg = join(workDir, "alias.yaml");
+    await writeFile(
+      cfg,
+      ["version: 1", "agent:", "  provider: groq", "  model: mock", `  base_url: ${srv.baseURL}`].join("\n"),
+    );
+    try {
+      const r = await runCLI(["cast", "-c", cfg, "hi"], { GROQ_API_KEY: "dummy" });
+      expect(r.code).toBe(0);
+      expect(r.stdout.trim()).toBe("done via groq");
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test("trial runs a suite and honors min_pass (exit 0)", async () => {
+    const srv = mockOpenAI(["hello world"]);
+    const cfg = join(workDir, "suite.yaml");
+    await writeFile(
+      cfg,
+      [
+        "version: 1",
+        "dataset:",
+        "  name: smoke",
+        "  version: v1",
+        "  cases:",
+        "    - id: a",
+        "      input: say hi",
+        "      expected: hello",
+        "scorers:",
+        "  - type: contains",
+        "  - type: regex",
+        "    pattern: ^hello",
+        "subject:",
+        "  provider: openai",
+        "  model: mock",
+        `  base_url: ${srv.baseURL}`,
+        "min_pass: 0.5",
+      ].join("\n"),
+    );
+    try {
+      const r = await runCLI(["trial", "-c", cfg], { OPENAI_API_KEY: "dummy" });
+      expect(r.code).toBe(0);
+      expect(r.stdout).toContain("Pass rate: 100.0%");
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test("trial --json emits the report as JSON", async () => {
+    const srv = mockOpenAI(["nope"]);
+    const cfg = join(workDir, "suite2.yaml");
+    await writeFile(
+      cfg,
+      [
+        "version: 1",
+        "dataset:",
+        "  name: smoke",
+        "  cases:",
+        "    - id: a",
+        "      input: say hi",
+        "      expected: hello",
+        "scorers:",
+        "  - type: exact",
+        "subject:",
+        "  provider: openai",
+        "  model: mock",
+        `  base_url: ${srv.baseURL}`,
+        "min_pass: 1.0",
+      ].join("\n"),
+    );
+    try {
+      const r = await runCLI(["trial", "-c", cfg, "--json"], { OPENAI_API_KEY: "dummy" });
+      expect(r.code).toBe(1); // below threshold
+      expect(JSON.parse(r.stdout).dataset).toBe("smoke");
+    } finally {
+      srv.stop();
+    }
+  });
+
+  test("a config missing version: 1 is a setup error (exit 2)", async () => {
+    const cfg = join(workDir, "nover.yaml");
+    await writeFile(cfg, ["agent:", "  provider: openai", "  model: mock"].join("\n"));
+    const r = await runCLI(["cast", "-c", cfg, "hi"], { OPENAI_API_KEY: "dummy" });
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("missing required `version: 1`");
   });
 });

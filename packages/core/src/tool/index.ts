@@ -77,7 +77,9 @@ export class ToolPanicError extends Error {
    * @param value - The raw value that was thrown (anything, not just Errors).
    */
   constructor(tool: string, value: unknown) {
-    super(`tool ${tool}: panic recovered: ${String(value)}`);
+    // When an Error was thrown, expose it as the `cause` (the Unwrap analogue)
+    // so callers can inspect the original.
+    super(`tool ${tool}: panic recovered: ${String(value)}`, value instanceof Error ? { cause: value } : undefined);
     this.tool = tool;
     this.value = value;
   }
@@ -178,7 +180,13 @@ export function defineTool<Schema extends z.ZodType, Out>(
     schema: () => jsonSchema,
     execute,
     async executeJSON(input: JSONValue, ctx?: RunContext): Promise<JSONValue> {
-      const parsed = spec.input.safeParse(input ?? undefined);
+      // Allow empty/null input — many tools take no arguments and get the zero
+      // value (skip decoding and validation when there is nothing to decode).
+      if (input === null || input === undefined) {
+        const out = await execute({} as z.output<Schema>, ctx);
+        return out as JSONValue;
+      }
+      const parsed = spec.input.safeParse(input);
       if (!parsed.success) {
         throw new InvalidInputError(parsed.error.message, { cause: parsed.error });
       }
@@ -186,6 +194,33 @@ export function defineTool<Schema extends z.ZodType, Out>(
       return out as JSONValue;
     },
   };
+}
+
+/**
+ * Non-throwing form of {@link defineTool}: validates the spec and returns the
+ * tool or an error instead of throwing. Use this when an invalid spec should be
+ * handled as a value; use {@link defineTool} when it should throw.
+ *
+ * @param spec - The tool declaration; see {@link ToolSpec}.
+ * @returns `{ tool, error: null }` on success, or `{ tool: null, error }` when
+ *   the spec is invalid (empty name, missing handler, bad schema).
+ * @example
+ * ```ts
+ * const { tool, error } = newTool({ name: "add", input: schema, handler });
+ * if (error) return console.error(error.message);
+ * registry.add(tool);
+ * ```
+ */
+export function newTool<Schema extends z.ZodType, Out>(
+  spec: ToolSpec<Schema, Out>,
+):
+  | { tool: Tool<z.output<Schema>, Awaited<Out>>; error: null }
+  | { tool: null; error: Error } {
+  try {
+    return { tool: defineTool(spec), error: null };
+  } catch (e) {
+    return { tool: null, error: e instanceof Error ? e : new Error(String(e)) };
+  }
 }
 
 /**

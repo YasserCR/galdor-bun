@@ -184,6 +184,28 @@ export function newHashingEmbedder(dim = 256): HashingEmbedder {
   return new HashingEmbedder(dim);
 }
 
+/**
+ * Adapt a plain function into an {@link Embedder} with a fixed dimensionality.
+ * Handy for wrapping a bespoke embedding call without defining a class.
+ *
+ * @param dim - The vector size {@link Embedder.dimensions} reports.
+ * @param fn - Produces one vector per input, in order.
+ * @returns An {@link Embedder} delegating to `fn`.
+ * @example
+ * ```ts
+ * const embedder = embedderFunc(768, async (texts) => myModel.embed(texts));
+ * ```
+ */
+export function embedderFunc(
+  dim: number,
+  fn: (texts: string[], signal?: AbortSignal) => Promise<number[][]>,
+): Embedder {
+  return {
+    embed: (texts, signal) => fn(texts, signal),
+    dimensions: () => dim,
+  };
+}
+
 function tokenize(s: string): string[] {
   if (s === "") return [];
   const lower = s.toLowerCase();
@@ -684,3 +706,7 @@ export function estimateTokens(s: string): number {
   const n = Math.floor((s.length + 3) / 4);
   return n < 1 ? 1 : n;
 }
+
+// ── Chunkers ─────────────────────────────────────────────────────────────────
+
+export { type Chunker, DefaultSeparators, FixedSize, Recursive, Sentence } from "./chunk.ts";
