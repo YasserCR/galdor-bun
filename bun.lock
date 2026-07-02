@@ -11,14 +11,14 @@
     },
     "packages/a2a": {
       "name": "@galdor/a2a",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
       },
     },
     "packages/cli": {
       "name": "@galdor/cli",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "bin": {
         "galdor": "./src/main.ts",
       },
@@ -36,7 +36,7 @@
     },
     "packages/core": {
       "name": "@galdor/core",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@opentelemetry/api": "^1.9.0",
         "@opentelemetry/core": "^2.0.0",
@@ -46,14 +46,14 @@
     },
     "packages/dashboard": {
       "name": "@galdor/dashboard",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
       },
     },
     "packages/examples": {
       "name": "@galdor/examples",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
         "@galdor/mcp": "workspace:*",
@@ -64,7 +64,7 @@
     },
     "packages/mcp": {
       "name": "@galdor/mcp",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
       },
@@ -74,7 +74,7 @@
     },
     "packages/memory-pgvector": {
       "name": "@galdor/memory-pgvector",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
       },
@@ -91,14 +91,14 @@
     },
     "packages/memory-qdrant": {
       "name": "@galdor/memory-qdrant",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
       },
     },
     "packages/memory-s3vectors": {
       "name": "@galdor/memory-s3vectors",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@aws-sdk/client-s3vectors": "^3.0.0",
         "@galdor/core": "workspace:*",
@@ -106,21 +106,21 @@
     },
     "packages/memory-sqlite": {
       "name": "@galdor/memory-sqlite",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
       },
     },
     "packages/provider-anthropic": {
       "name": "@galdor/provider-anthropic",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
       },
     },
     "packages/provider-bedrock": {
       "name": "@galdor/provider-bedrock",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@aws-sdk/credential-providers": "^3.0.0",
         "@aws-sdk/types": "^3.0.0",
@@ -129,21 +129,21 @@
     },
     "packages/provider-google": {
       "name": "@galdor/provider-google",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
       },
     },
     "packages/provider-openai": {
       "name": "@galdor/provider-openai",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
       },
     },
     "packages/providerset": {
       "name": "@galdor/providerset",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "dependencies": {
         "@galdor/core": "workspace:*",
         "@galdor/provider-anthropic": "workspace:*",

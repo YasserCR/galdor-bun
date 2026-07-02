@@ -82,14 +82,36 @@ const tarballs = PUBLISH_ORDER.map((name) => {
   return { name, file };
 });
 
+/** True when @galdor/<name>@<version> already exists on the registry. */
+async function alreadyPublished(name: string): Promise<boolean> {
+  const reg = registry ? ["--registry", registry] : [];
+  try {
+    const out = await $`npm view @galdor/${name}@${version} version ${reg}`.cwd(root).quiet();
+    return out.stdout.toString().trim() === version;
+  } catch {
+    // `npm view` exits non-zero when the version (or package) does not exist.
+    return false;
+  }
+}
+
 let done = 0;
+let skipped = 0;
 for (const { name, file } of tarballs) {
+  process.stdout.write(`→ @galdor/${name} … `);
+
+  // Idempotent: a version can only be published once, so skip anything already
+  // on the registry instead of failing the whole run on a re-run.
+  if (await alreadyPublished(name)) {
+    console.log(`skipped (already ${version} on npm)`);
+    skipped++;
+    continue;
+  }
+
   const flags = ["--access", "public", "--tag", tag];
   if (dryRun) flags.push("--dry-run");
   if (otp) flags.push("--otp", otp);
   if (registry) flags.push("--registry", registry);
 
-  process.stdout.write(`→ @galdor/${name} … `);
   try {
     await $`npm publish ${file} ${flags}`.cwd(root).quiet();
     console.log(dryRun ? "ok (dry run)" : "published");
@@ -104,6 +126,6 @@ for (const { name, file } of tarballs) {
 
 console.log(
   dryRun
-    ? `\n✓ dry run clean — ${done}/${tarballs.length} packages ready. Re-run with --publish to upload.`
-    : `\n✓ published ${done}/${tarballs.length} @galdor/* packages at v${version}.`,
+    ? `\n✓ dry run — ${done} to publish, ${skipped} already live. Re-run with --publish to upload.`
+    : `\n✓ done — published ${done}, skipped ${skipped} (already live), at v${version}.`,
 );
