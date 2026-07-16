@@ -30,6 +30,7 @@
       "@galdor/provider-bedrock": ["./packages/provider-bedrock/src/index.ts"],
       "@galdor/memory-s3vectors": ["./packages/memory-s3vectors/src/index.ts"],
       "@galdor/memory-sqlite": ["./packages/memory-sqlite/src/index.ts"],
+      "@galdor/memory-okf": ["./packages/memory-okf/src/index.ts"],
       "@galdor/memory-qdrant": ["./packages/memory-qdrant/src/index.ts"],
       "@galdor/memory-pgvector": ["./packages/memory-pgvector/src/index.ts"],
       "@galdor/providerset": ["./packages/providerset/src/index.ts"],
