@@ -177,15 +177,8 @@ export function successReply(id: JsonId, result: unknown): RpcMessage {
  * @param detail - Optional extra context, attached under `error.data.detail`.
  * @returns A well-formed error {@link RpcMessage}.
  */
-export function errorReply(
-  id: JsonId | undefined,
-  code: number,
-  message: string,
-  detail?: string,
-): RpcMessage {
-  const error: RpcErrorBody = detail
-    ? { code, message, data: { detail } }
-    : { code, message };
+export function errorReply(id: JsonId | undefined, code: number, message: string, detail?: string): RpcMessage {
+  const error: RpcErrorBody = detail ? { code, message, data: { detail } } : { code, message };
   return { jsonrpc: "2.0", id: id ?? null, error };
 }
 
@@ -205,7 +198,7 @@ export function concatText(parts: ContentPart[]): string {
   let out = "";
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
-    if (!p || p.type !== "text") continue;
+    if (p?.type !== "text") continue;
     if (i > 0 && out !== "") out += "\n";
     out += p.text ?? "";
   }

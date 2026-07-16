@@ -12,7 +12,7 @@ afterEach(() => {
 
 describe("fetchWithHeaderTimeout", () => {
   test("passes through when no timeout is configured", async () => {
-    globalThis.fetch = (async () => new Response("ok")) as typeof fetch;
+    globalThis.fetch = (async () => new Response("ok")) as unknown as typeof fetch;
     const res = await fetchWithHeaderTimeout("http://x", { method: "GET" }, 0);
     expect(await res.text()).toBe("ok");
   });

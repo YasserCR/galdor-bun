@@ -155,7 +155,12 @@ export class OpenAIProvider implements Provider {
       body = JSON.parse(new TextDecoder().decode(raw)) as ChatResponse;
     } catch (e) {
       throw classify(
-        new APIError({ kind: "server", provider: PROVIDER_NAME, statusCode: res.status, message: `decode response: ${(e as Error).message}` }),
+        new APIError({
+          kind: "server",
+          provider: PROVIDER_NAME,
+          statusCode: res.status,
+          message: `decode response: ${(e as Error).message}`,
+        }),
       );
     }
     return responseFromWire(body, raw);
@@ -194,5 +199,5 @@ export function newOpenAI(cfg: Config): OpenAIProvider {
   return new OpenAIProvider(cfg);
 }
 
-export { normalizeHTTPError } from "./errors.ts";
 export { type EmbedderConfig, newEmbedder, OpenAIEmbedder } from "./embed.ts";
+export { normalizeHTTPError } from "./errors.ts";

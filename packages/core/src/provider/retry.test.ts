@@ -1,14 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { assistantMessage, messageText, type Usage } from "../schema/index.ts";
 import { AuthError, RateLimitError, TransientError } from "./errors.ts";
-import {
-  type Capabilities,
-  type Event,
-  EventType,
-  type Provider,
-  type Request,
-  type Response,
-} from "./index.ts";
+import { type Capabilities, type Event, EventType, type Provider, type Request, type Response } from "./index.ts";
 import { isRetryable, withDefaultRetry, withRetry } from "./retry.ts";
 
 const caps = (): Capabilities => ({
@@ -44,11 +37,9 @@ const rateLimit = (retryAfter?: number) =>
     ...(retryAfter !== undefined ? { retryAfter } : {}),
   });
 
-const transient = () =>
-  new TransientError({ kind: "server", provider: "x", statusCode: 500, message: "boom" });
+const transient = () => new TransientError({ kind: "server", provider: "x", statusCode: 500, message: "boom" });
 
-const auth = () =>
-  new AuthError({ kind: "auth", provider: "x", statusCode: 401, message: "no key" });
+const auth = () => new AuthError({ kind: "auth", provider: "x", statusCode: 401, message: "no key" });
 
 const req: Request = { model: "m", messages: [] };
 

@@ -7,9 +7,9 @@
  * the awaiting caller.
  */
 
-import { Registry, type AnyTool } from "@galdor/core/tool";
-import type { JSONValue } from "@galdor/core/schema";
 import type { RunContext } from "@galdor/core/provider";
+import type { JSONValue } from "@galdor/core/schema";
+import { type AnyTool, Registry } from "@galdor/core/tool";
 import {
   type ClientInfo,
   concatText,
@@ -22,8 +22,8 @@ import {
   RpcError,
   type RpcMessage,
   type ServerInfo,
-  type ToolDef,
   ToolCallError,
+  type ToolDef,
   type ToolsCallParams,
   type ToolsCallResult,
   type ToolsListResult,
@@ -141,8 +141,7 @@ export class Client {
    * @throws {RpcError} When the server answers with a JSON-RPC error.
    */
   async call(toolName: string, args?: JSONValue, signal?: AbortSignal): Promise<string> {
-    const params: ToolsCallParams =
-      args === undefined ? { name: toolName } : { name: toolName, arguments: args };
+    const params: ToolsCallParams = args === undefined ? { name: toolName } : { name: toolName, arguments: args };
     const msg = await this.#request(MethodToolsCall, params, signal);
     const out = (msg.result ?? { content: [] }) as ToolsCallResult;
     const text = concatText(out.content ?? []);

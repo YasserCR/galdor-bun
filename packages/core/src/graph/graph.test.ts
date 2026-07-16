@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { cloneState } from "./checkpoint.ts";
 import {
   CheckpointReason,
   CloneError,
@@ -8,8 +9,8 @@ import {
   EventType,
   Graph,
   GraphRunError,
-  type Hooks,
   type GraphSpec,
+  type Hooks,
   InterruptedError,
   MaxStepsError,
   MemoryCheckpointer,
@@ -18,7 +19,6 @@ import {
   RouterError,
   START,
 } from "./index.ts";
-import { cloneState } from "./checkpoint.ts";
 
 interface Counter {
   n: number;
@@ -56,9 +56,7 @@ describe("Graph build + compile", () => {
   });
 
   test("reserved names and duplicate edges are rejected", () => {
-    expect(() =>
-      new Graph<Counter>().addNode(START, (s) => s),
-    ).toThrow; // captured at compile; ensure no throw at build time
+    expect(() => new Graph<Counter>().addNode(START, (s) => s)).toThrow; // captured at compile; ensure no throw at build time
     expect(() =>
       new Graph<Counter>()
         .addNode("a", (s) => s)
@@ -293,9 +291,7 @@ describe("checkpoints", () => {
       .addEdge(START, "a")
       .addEdge("a", END)
       .compile();
-    expect(() => r.invoke(fresh(), { checkpointer: new MemoryCheckpointer<Counter>() })).toThrow(
-      /requires a RunID/,
-    );
+    expect(() => r.invoke(fresh(), { checkpointer: new MemoryCheckpointer<Counter>() })).toThrow(/requires a RunID/);
   });
 });
 
@@ -356,13 +352,7 @@ describe("hooks", () => {
       .compile();
 
     await r.invoke(fresh(), { hooks: mergeHooks(h1, h2), runId: "x" });
-    expect(calls).toEqual([
-      "run:before",
-      "node:before:a",
-      "h2:a",
-      "node:after:a",
-      "run:after",
-    ]);
+    expect(calls).toEqual(["run:before", "node:before:a", "h2:a", "node:after:a", "run:after"]);
   });
 
   test("a panicking hook does not break the run", async () => {
@@ -404,7 +394,7 @@ describe("hooks", () => {
 
     const last = events.at(-1);
     expect(last?.type).toBe(EventType.Error);
-    expect((last?.error as Error).message).toBe("hook lookup boom");
+    expect((last!.error as Error).message).toBe("hook lookup boom");
   });
 });
 

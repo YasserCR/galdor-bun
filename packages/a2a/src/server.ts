@@ -12,6 +12,17 @@
  * synchronous section atomic.
  */
 
+import type {
+  AgentCard,
+  RPCErrorObject,
+  RPCId,
+  RPCRequest,
+  RPCResponse,
+  Task,
+  TaskMessage,
+  TasksGetParams,
+  TasksSendParams,
+} from "./types.ts";
 import {
   AGENT_CARD_PATH,
   agentText,
@@ -26,17 +37,6 @@ import {
   isTerminalState,
   METHOD_TASKS_GET,
   METHOD_TASKS_SEND,
-} from "./types.ts";
-import type {
-  AgentCard,
-  RPCErrorObject,
-  RPCId,
-  RPCRequest,
-  RPCResponse,
-  Task,
-  TaskMessage,
-  TasksGetParams,
-  TasksSendParams,
 } from "./types.ts";
 
 /**
@@ -164,9 +164,7 @@ export class Server {
     }
     const id = msg.id ?? null;
     if (msg.jsonrpc !== "2.0") {
-      return jsonResponse(
-        errorReply(id, ERR_INVALID_REQUEST, 'jsonrpc must be "2.0"', String(msg.jsonrpc)),
-      );
+      return jsonResponse(errorReply(id, ERR_INVALID_REQUEST, 'jsonrpc must be "2.0"', String(msg.jsonrpc)));
     }
     let reply: RPCResponse;
     switch (msg.method) {
@@ -182,11 +180,7 @@ export class Server {
     return jsonResponse(reply);
   }
 
-  private async handleTasksSend(
-    id: RPCId,
-    rawParams: unknown,
-    signal: AbortSignal,
-  ): Promise<RPCResponse> {
+  private async handleTasksSend(id: RPCId, rawParams: unknown, signal: AbortSignal): Promise<RPCResponse> {
     const p = rawParams as TasksSendParams | undefined;
     if (!p || typeof p !== "object") {
       return errorReply(id, ERR_INVALID_PARAMS, "decode params", "");
@@ -234,22 +228,11 @@ export class Server {
     }
   }
 
-  private async processSend(
-    id: RPCId,
-    e: TaskEntry,
-    message: TaskMessage,
-    p: TasksSendParams,
-    signal: AbortSignal,
-  ): Promise<RPCResponse> {
+  private async processSend(id: RPCId, e: TaskEntry, message: TaskMessage, p: TasksSendParams, signal: AbortSignal): Promise<RPCResponse> {
     // Phase 1: reject a terminal task, append the user message, flip to
     // "running" and commit — so a concurrent tasks/get observes progress.
     if (isTerminalState(e.task.status.state)) {
-      return errorReply(
-        id,
-        ERR_INVALID_TASK_STATE,
-        "task is in a terminal state and cannot be continued",
-        e.task.status.state,
-      );
+      return errorReply(id, ERR_INVALID_TASK_STATE, "task is in a terminal state and cannot be continued", e.task.status.state);
     }
     appendMessage(e.task, message);
     if (p.sessionId !== undefined && p.sessionId !== "") {
@@ -323,12 +306,7 @@ export class Server {
       return errorReply(id, ERR_TASK_NOT_FOUND, "task not found", p.id);
     }
     const snap = structuredClone(e.task);
-    if (
-      p.historyLength !== undefined &&
-      p.historyLength > 0 &&
-      snap.history !== undefined &&
-      snap.history.length > p.historyLength
-    ) {
+    if (p.historyLength !== undefined && p.historyLength > 0 && snap.history !== undefined && snap.history.length > p.historyLength) {
       snap.history = snap.history.slice(snap.history.length - p.historyLength);
     }
     return successReply(id, snap);
@@ -393,8 +371,7 @@ function successReply(id: RPCId, result: unknown): RPCResponse {
 }
 
 function errorReply(id: RPCId, code: number, message: string, detail: string): RPCResponse {
-  const error: RPCErrorObject =
-    detail !== "" ? { code, message, data: { detail } } : { code, message };
+  const error: RPCErrorObject = detail !== "" ? { code, message, data: { detail } } : { code, message };
   return { jsonrpc: "2.0", id: id ?? null, error };
 }
 

@@ -1,15 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { messageText } from "../schema/index.ts";
-import {
-  asToolResultMessages,
-  defineTool,
-  executeCalls,
-  InvalidInputError,
-  newTool,
-  Registry,
-  UnknownToolError,
-} from "./index.ts";
+import { asToolResultMessages, defineTool, executeCalls, InvalidInputError, newTool, Registry, UnknownToolError } from "./index.ts";
 
 const add = defineTool({
   name: "add",
@@ -98,7 +90,7 @@ describe("executeCalls", () => {
     });
     const r = new Registry(boom);
     const [res] = await executeCalls(r, [{ id: "1", name: "boom", arguments: {} }]);
-    expect((res?.error as Error).message).toBe("kaboom");
+    expect((res!.error as Error).message).toBe("kaboom");
   });
 
   test("a null/undefined registry yields one error result per call, in order", async () => {
@@ -108,8 +100,8 @@ describe("executeCalls", () => {
     ]);
     expect(results.map((x) => x.id)).toEqual(["1", "2"]);
     expect(results.map((x) => x.name)).toEqual(["add", "sub"]);
-    expect((results[0]?.error as Error).message).toBe("tool: nil registry");
-    expect((results[1]?.error as Error).message).toBe("tool: nil registry");
+    expect((results[0]!.error as Error).message).toBe("tool: nil registry");
+    expect((results[1]!.error as Error).message).toBe("tool: nil registry");
     expect(results[0]?.output).toBeUndefined();
   });
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { messageText } from "@galdor/core/schema";
 import { collectStream, RateLimitError, UnsupportedError } from "@galdor/core/provider";
+import { messageText } from "@galdor/core/schema";
 import { newGoogle } from "./index.ts";
 
 let server: { stop(): void; url: string } | undefined;

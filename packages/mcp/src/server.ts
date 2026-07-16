@@ -8,8 +8,8 @@
  * transport-level JSON-RPC errors.
  */
 
-import type { Registry } from "@galdor/core/tool";
 import type { RunContext } from "@galdor/core/provider";
+import type { Registry } from "@galdor/core/tool";
 import {
   type ContentPart,
   ErrCodeInternalError,
@@ -163,9 +163,7 @@ export class Server {
         }
 
         if (this.strict && !initialized && msg.method !== MethodInitialize) {
-          await transport.send(
-            errorReply(msg.id, ErrCodeInvalidRequest, "server not initialized", "send initialize first"),
-          );
+          await transport.send(errorReply(msg.id, ErrCodeInvalidRequest, "server not initialized", "send initialize first"));
           continue;
         }
 
@@ -236,9 +234,7 @@ export class Server {
   #handleToolsList(req: RpcMessage): RpcMessage {
     const tools: ToolDef[] = this.#reg.tools().map((t) => {
       const description = t.description();
-      return description
-        ? { name: t.name(), description, inputSchema: t.schema() }
-        : { name: t.name(), inputSchema: t.schema() };
+      return description ? { name: t.name(), description, inputSchema: t.schema() } : { name: t.name(), inputSchema: t.schema() };
     });
     return successReply(req.id ?? null, { tools });
   }

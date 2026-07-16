@@ -209,5 +209,5 @@ export function newGoogle(cfg: Config): GoogleProvider {
   return new GoogleProvider(cfg);
 }
 
-export { normalizeHTTPError } from "./errors.ts";
 export { type EmbedderConfig, GoogleEmbedder, newEmbedder } from "./embed.ts";
+export { normalizeHTTPError } from "./errors.ts";

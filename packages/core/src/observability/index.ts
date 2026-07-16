@@ -17,12 +17,12 @@ export {
   withRunId,
   withSpanLabel,
 } from "./context.ts";
-export { type InstrumentOptions, instrumentProvider, instrumentRegistry, instrumentTool } from "./instrument.ts";
-export { traceHooks } from "./hooks.ts";
-export { recordGraphSpec } from "./spec.ts";
 export {
   type ExporterOptions,
   SQLiteSpanExporter,
   setupTracing,
   type Tracing,
 } from "./exporter.ts";
+export { traceHooks } from "./hooks.ts";
+export { type InstrumentOptions, instrumentProvider, instrumentRegistry, instrumentTool } from "./instrument.ts";
+export { recordGraphSpec } from "./spec.ts";

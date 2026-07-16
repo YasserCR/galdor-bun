@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { runDuration, runStatus, type Span, spanDuration, Store } from "./index.ts";
+import { runDuration, runStatus, type Span, Store, spanDuration } from "./index.ts";
 
 const span = (over: Partial<Span> = {}): Span => ({
   spanId: "s1",
@@ -66,7 +66,12 @@ describe("Store", () => {
         name: "galdor.provider.generate",
         startTimeUnixNano: 0n,
         endTimeUnixNano: 100n,
-        attributes: { "galdor.provider.name": "openai", "gen_ai.request.model": "m1", "gen_ai.usage.input_tokens": 10, "gen_ai.usage.output_tokens": 20 },
+        attributes: {
+          "galdor.provider.name": "openai",
+          "gen_ai.request.model": "m1",
+          "gen_ai.usage.input_tokens": 10,
+          "gen_ai.usage.output_tokens": 20,
+        },
       }),
       span({
         spanId: "g2",

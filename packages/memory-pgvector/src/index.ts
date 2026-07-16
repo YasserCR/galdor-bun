@@ -91,7 +91,9 @@ export async function openPgVector(cfg: Config): Promise<PgVectorStore> {
     const pg = await import("pg").catch(() => {
       throw new Error("memory/pgvector: connString requires the 'pg' package to be installed");
     });
-    const Pool = (pg as { default?: { Pool: new (o: object) => PgClient }; Pool?: new (o: object) => PgClient }).default?.Pool ?? (pg as { Pool: new (o: object) => PgClient }).Pool;
+    const Pool =
+      (pg as { default?: { Pool: new (o: object) => PgClient }; Pool?: new (o: object) => PgClient }).default?.Pool ??
+      (pg as { Pool: new (o: object) => PgClient }).Pool;
     client = new Pool({ connectionString: cfg.connString });
     ownsClient = true;
   }
@@ -150,9 +152,7 @@ export class PgVectorStore implements Store {
     for (const c of chunks) {
       if (c.id === "") throw new Error("memory/pgvector: Chunk.id is empty (caller must assign ids)");
       if (c.embedding === undefined || c.embedding.length !== this.dim) {
-        throw new Error(
-          `memory/pgvector: chunk "${c.id}" has ${c.embedding?.length ?? 0}-dim embedding; table is ${this.dim}-dim`,
-        );
+        throw new Error(`memory/pgvector: chunk "${c.id}" has ${c.embedding?.length ?? 0}-dim embedding; table is ${this.dim}-dim`);
       }
     }
 

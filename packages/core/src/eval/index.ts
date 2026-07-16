@@ -15,19 +15,9 @@
  *   - {@link named}:      rename any scorer to disambiguate collisions
  */
 
-export {
-  type Aggregate,
-  type Case,
-  type CaseResult,
-  type Config,
-  type Dataset,
-  EvalError,
-  Report,
-  type Score,
-  type Scorer,
-  type Subject,
-} from "./types.ts";
-
+export { loadDataset, saveDataset, validateDataset } from "./loader.ts";
+export { formatJSON, formatSummary, printSummary, type Writer, writeJSON } from "./report.ts";
+export { run } from "./runner.ts";
 export {
   type ContainsOptions,
   contains,
@@ -40,9 +30,15 @@ export {
   regex,
   scorerFunc,
 } from "./scorers.ts";
-
-export { loadDataset, saveDataset, validateDataset } from "./loader.ts";
-
-export { run } from "./runner.ts";
-
-export { formatJSON, formatSummary, printSummary, type Writer, writeJSON } from "./report.ts";
+export {
+  type Aggregate,
+  type Case,
+  type CaseResult,
+  type Config,
+  type Dataset,
+  EvalError,
+  Report,
+  type Score,
+  type Scorer,
+  type Subject,
+} from "./types.ts";

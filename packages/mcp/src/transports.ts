@@ -23,7 +23,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Readable, Writable } from "node:stream";
-import { type RpcMessage } from "./jsonrpc.ts";
+import type { RpcMessage } from "./jsonrpc.ts";
 
 /**
  * True when executing on Bun. The HTTP transports below use this to pick their
@@ -521,11 +521,7 @@ const headerIdleTimeoutSeconds = 10;
  * `idleTimeout` (seconds, default {@link headerIdleTimeoutSeconds}) caps how long
  * a connection may sit idle on Bun; `0` disables it for long-lived streams.
  */
-function serveHttp(
-  port: number,
-  handler: FetchHandler,
-  idleTimeout = headerIdleTimeoutSeconds,
-): HttpServerHandle {
+function serveHttp(port: number, handler: FetchHandler, idleTimeout = headerIdleTimeoutSeconds): HttpServerHandle {
   if (isBun) {
     // Bun.serve binds synchronously, so the port is known at once.
     const server = Bun.serve({ port, idleTimeout, fetch: handler });
@@ -589,11 +585,7 @@ export function serveHttpNode(port: number, handler: FetchHandler): HttpServerHa
 }
 
 /** Run `handler` for one Node request and pump its response back. */
-async function driveNodeRequest(
-  nodeReq: IncomingMessage,
-  nodeRes: ServerResponse,
-  handler: FetchHandler,
-): Promise<void> {
+async function driveNodeRequest(nodeReq: IncomingMessage, nodeRes: ServerResponse, handler: FetchHandler): Promise<void> {
   try {
     const res = await handler(await nodeRequestToWeb(nodeReq));
     await writeWebResponse(res, nodeReq, nodeRes);
@@ -635,11 +627,7 @@ function readNodeBody(nodeReq: IncomingMessage): Promise<Uint8Array> {
  * forwarded frame by frame; a client disconnect cancels the reader, which fires
  * the stream's `cancel` callback (releasing the SSE session).
  */
-async function writeWebResponse(
-  res: Response,
-  nodeReq: IncomingMessage,
-  nodeRes: ServerResponse,
-): Promise<void> {
+async function writeWebResponse(res: Response, nodeReq: IncomingMessage, nodeRes: ServerResponse): Promise<void> {
   const headers: Record<string, string> = {};
   res.headers.forEach((value, key) => {
     headers[key] = value;

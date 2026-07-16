@@ -9,19 +9,14 @@
  * @module
  */
 
-import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
-import {
-  BasicTracerProvider,
-  type ReadableSpan,
-  SimpleSpanProcessor,
-  type SpanExporter,
-} from "@opentelemetry/sdk-trace-base";
-import type { HrTime } from "@opentelemetry/api";
-import { SpanStatusCode, type Tracer } from "@opentelemetry/api";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import type { HrTime } from "@opentelemetry/api";
+import { SpanStatusCode, type Tracer } from "@opentelemetry/api";
+import { type ExportResult, ExportResultCode } from "@opentelemetry/core";
+import { BasicTracerProvider, type ReadableSpan, SimpleSpanProcessor, type SpanExporter } from "@opentelemetry/sdk-trace-base";
 import type { Logger } from "../runtime/context.ts";
-import { type Span as StoreSpan, type SpanEvent, Store } from "../store/index.ts";
+import { type SpanEvent, Store, type Span as StoreSpan } from "../store/index.ts";
 import { AttrGaldorRunID } from "./attrs.ts";
 
 const DEFAULT_CHECKPOINT_INTERVAL_MS = 3000;

@@ -15,7 +15,7 @@
  * `AnyTool` values, ready to plug straight into an agent.
  */
 
-export * from "./jsonrpc.ts";
-export * from "./transports.ts";
 export { Client, type ClientOptions } from "./client.ts";
+export * from "./jsonrpc.ts";
 export { Server } from "./server.ts";
+export * from "./transports.ts";

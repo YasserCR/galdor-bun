@@ -1,0 +1,62 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.5.4/schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": {
+    "includes": ["**", "!**/dist", "!**/node_modules", "!dist-tarballs", "!debug", "!**/*.md"]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    // The codebase favours wide, readable single-line signatures over eagerly
+    // wrapped ones; 140 matches how it was already written.
+    "lineWidth": 140
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all",
+      "arrowParentheses": "always"
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "recommended": true,
+      "style": {
+        // Non-null assertions are used deliberately after explicit guards and in
+        // tests; `noUncheckedIndexedAccess` already forces them at index sites.
+        "noNonNullAssertion": "off",
+        "noParameterAssign": "off"
+      },
+      "correctness": {
+        // Stub generators (`async *stream() { throw ... }`) exist purely to
+        // satisfy the Provider interface in tests/examples where streaming is
+        // never exercised. A generator that only throws is intentional here.
+        "useYield": "off"
+      },
+      "suspicious": {
+        // `any` is confined to a handful of wire-decoding boundaries; flag it as
+        // a signal without failing the build.
+        "noExplicitAny": "warn",
+        // `while ((m = re.exec(s)) !== null)` is the canonical exec loop and is
+        // used by the template/frontmatter scanners.
+        "noAssignInExpressions": "off",
+        // `EvalError` is a deliberate public API name in @galdor/core/eval; it
+        // shadows the JS built-in by design and renaming it would be breaking.
+        "noShadowRestrictedNames": "off",
+        // The spellbook template AST models an if/else node as `{ then, else }`.
+        // `then` there is a branch name, not a thenable.
+        "noThenProperty": "off",
+        // The template scanner matches control characters on purpose.
+        "noControlCharactersInRegex": "off",
+        // `RunContext | void` on the graph hooks is deliberate: a hook may
+        // return an updated context OR nothing at all. Rewriting it to
+        // `| undefined` (as this rule's fix does) breaks every void-returning
+        // hook implementation, so the rule is off rather than the API bent.
+        "noConfusingVoidType": "off"
+      }
+    }
+  }
+}

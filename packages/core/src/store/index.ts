@@ -25,7 +25,7 @@
 import { createRequire } from "node:module";
 import type { SqliteDriver } from "./driver.ts";
 
-export type { SqlParam, SqliteDriver, SqliteStatement } from "./driver.ts";
+export type { SqliteDriver, SqliteStatement, SqlParam } from "./driver.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -380,9 +380,7 @@ export class Store {
    */
   getGraphSpec(runId: string): string {
     if (runId === "") throw new Error("store: empty runId");
-    const row = this.#db
-      .prepare(`SELECT spec_json FROM graph_specs WHERE run_id = ?`)
-      .get<{ spec_json: string }>(runId);
+    const row = this.#db.prepare(`SELECT spec_json FROM graph_specs WHERE run_id = ?`).get<{ spec_json: string }>(runId);
     return row?.spec_json ?? "";
   }
 
@@ -487,9 +485,7 @@ export class Store {
       if (bucket) bucket.push(r);
       else groups.set(key, [r]);
     }
-    return [...groups.entries()]
-      .map(([key, rs]) => statsFromRows(key, rs))
-      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return [...groups.entries()].map(([key, rs]) => statsFromRows(key, rs)).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   }
 
   /**

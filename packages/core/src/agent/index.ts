@@ -17,20 +17,20 @@
  */
 
 export {
-  type Config,
-  MaxIterationsError,
-  newReAct,
-  run,
-  seedState,
-  type State,
-} from "./react.ts";
-export {
   newPlanAndExecute,
-  parsePlan,
-  parseReplan,
   type PlanExecuteConfig,
   type PlanExecuteState,
+  parsePlan,
+  parseReplan,
   runPlanAndExecute,
   type StepRecord,
   stripFences,
 } from "./planexecute.ts";
+export {
+  type Config,
+  MaxIterationsError,
+  newReAct,
+  run,
+  type State,
+  seedState,
+} from "./react.ts";

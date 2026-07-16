@@ -30,14 +30,8 @@
  */
 
 import { z } from "zod";
-import {
-  type JSONValue,
-  type Message,
-  type ToolCall,
-  type ToolDef,
-  toolResultMessage,
-} from "../schema/index.ts";
 import type { RunContext } from "../provider/index.ts";
+import { type JSONValue, type Message, type ToolCall, type ToolDef, toolResultMessage } from "../schema/index.ts";
 
 /**
  * Raised when raw input fails to validate against a tool's schema.
@@ -158,19 +152,14 @@ export interface ToolSpec<Schema extends z.ZodType, Out> {
  * });
  * ```
  */
-export function defineTool<Schema extends z.ZodType, Out>(
-  spec: ToolSpec<Schema, Out>,
-): Tool<z.output<Schema>, Awaited<Out>> {
+export function defineTool<Schema extends z.ZodType, Out>(spec: ToolSpec<Schema, Out>): Tool<z.output<Schema>, Awaited<Out>> {
   if (spec.name === "") throw new Error("tool: name is required");
   if (typeof spec.handler !== "function") throw new Error("tool: handler is required");
 
   const description = spec.description ?? "";
   const jsonSchema = z.toJSONSchema(spec.input) as JSONValue;
 
-  const execute = async (
-    input: z.output<Schema>,
-    ctx?: RunContext,
-  ): Promise<Awaited<Out>> => {
+  const execute = async (input: z.output<Schema>, ctx?: RunContext): Promise<Awaited<Out>> => {
     return (await spec.handler(input, ctx)) as Awaited<Out>;
   };
 
@@ -213,9 +202,7 @@ export function defineTool<Schema extends z.ZodType, Out>(
  */
 export function newTool<Schema extends z.ZodType, Out>(
   spec: ToolSpec<Schema, Out>,
-):
-  | { tool: Tool<z.output<Schema>, Awaited<Out>>; error: null }
-  | { tool: null; error: Error } {
+): { tool: Tool<z.output<Schema>, Awaited<Out>>; error: null } | { tool: null; error: Error } {
   try {
     return { tool: defineTool(spec), error: null };
   } catch (e) {
@@ -346,11 +333,7 @@ export function asToolResultMessages(results: Result[]): Message[] {
  * const followUp = asToolResultMessages(results);
  * ```
  */
-export async function executeCalls(
-  registry: Registry,
-  calls: ToolCall[],
-  ctx?: RunContext,
-): Promise<Result[]> {
+export async function executeCalls(registry: Registry, calls: ToolCall[], ctx?: RunContext): Promise<Result[]> {
   if (registry == null) {
     return calls.map((c) => ({
       id: c.id,
@@ -361,11 +344,7 @@ export async function executeCalls(
   return Promise.all(calls.map((c) => executeOne(registry, c, ctx)));
 }
 
-async function executeOne(
-  registry: Registry,
-  call: ToolCall,
-  ctx?: RunContext,
-): Promise<Result> {
+async function executeOne(registry: Registry, call: ToolCall, ctx?: RunContext): Promise<Result> {
   const res: Result = { id: call.id, name: call.name };
   if (ctx?.signal?.aborted) {
     res.error = ctx.signal.reason ?? new Error("aborted");

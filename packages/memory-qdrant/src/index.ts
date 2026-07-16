@@ -124,9 +124,7 @@ export class QdrantStore implements Store {
     const points = chunks.map((c) => {
       if (c.id === "") throw new Error("memory/qdrant: Chunk.id is empty (caller must assign ids)");
       if (c.embedding === undefined || c.embedding.length !== this.dim) {
-        throw new Error(
-          `memory/qdrant: chunk "${c.id}" has ${c.embedding?.length ?? 0}-dim embedding; collection is ${this.dim}-dim`,
-        );
+        throw new Error(`memory/qdrant: chunk "${c.id}" has ${c.embedding?.length ?? 0}-dim embedding; collection is ${this.dim}-dim`);
       }
       const payload: Record<string, unknown> = {
         [KEY_CHUNK_ID]: c.id,

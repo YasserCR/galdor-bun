@@ -18,11 +18,11 @@ import {
   named,
   parseJudgeScore,
   printSummary,
-  regex,
   Report,
+  regex,
   run,
-  saveDataset,
   type Score,
+  saveDataset,
   scorerFunc,
   writeJSON,
 } from "./index.ts";
@@ -65,18 +65,12 @@ describe("exactMatch", () => {
 
 describe("contains", () => {
   test("case-insensitive substring passes", async () => {
-    const got = await contains().score(
-      mkCase({ expected: "Quito" }),
-      "the capital of Ecuador is QUITO.",
-    );
+    const got = await contains().score(mkCase({ expected: "Quito" }), "the capital of Ecuador is QUITO.");
     expect(got.pass).toBe(true);
   });
 
   test("missing substring fails with explanation", async () => {
-    const got = await contains().score(
-      mkCase({ expected: "Lima" }),
-      "the capital of Ecuador is Quito.",
-    );
+    const got = await contains().score(mkCase({ expected: "Lima" }), "the capital of Ecuador is Quito.");
     expect(got.pass).toBe(false);
     expect(got.explanation).toContain("Lima");
   });
@@ -126,9 +120,7 @@ describe("scorerFunc", () => {
     const s = scorerFunc(
       "len_at_least_5",
       async (_c, actual): Promise<Score> =>
-        actual.length >= 5
-          ? { value: 1, pass: true, explanation: "" }
-          : { value: 0, pass: false, explanation: "" },
+        actual.length >= 5 ? { value: 1, pass: true, explanation: "" } : { value: 0, pass: false, explanation: "" },
     );
     expect(s.name()).toBe("len_at_least_5");
     expect((await s.score(mkCase(), "hello")).pass).toBe(true);
@@ -345,15 +337,11 @@ describe("run", () => {
       scorers: [exactMatch()],
     };
     // missing subject
-    await expect(
-      run({ ...base, subject: undefined as never }),
-    ).rejects.toBeInstanceOf(EvalError);
+    await expect(run({ ...base, subject: undefined as never })).rejects.toBeInstanceOf(EvalError);
     // empty scorers
     await expect(run({ ...base, scorers: [] })).rejects.toBeInstanceOf(EvalError);
     // empty dataset cases
-    await expect(
-      run({ ...base, dataset: { name: "x", version: "1", cases: [] } }),
-    ).rejects.toBeInstanceOf(EvalError);
+    await expect(run({ ...base, dataset: { name: "x", version: "1", cases: [] } })).rejects.toBeInstanceOf(EvalError);
   });
 
   test("rejects duplicate scorer names", async () => {
@@ -494,10 +482,7 @@ describe("run", () => {
         ],
       },
       subject,
-      scorers: [
-        contains(),
-        llmJudge({ provider: judgeProvider, model: "judge", rubric: "correct?" }),
-      ],
+      scorers: [contains(), llmJudge({ provider: judgeProvider, model: "judge", rubric: "correct?" })],
     });
     expect(report.passed).toBe(2);
     expect(report.passRate()).toBe(1);
@@ -580,9 +565,7 @@ describe("loadDataset / saveDataset", () => {
   });
 
   test("rejects a missing file", async () => {
-    await expect(loadDataset(join(tmpdir(), "definitely-missing-xyz.json"))).rejects.toBeInstanceOf(
-      EvalError,
-    );
+    await expect(loadDataset(join(tmpdir(), "definitely-missing-xyz.json"))).rejects.toBeInstanceOf(EvalError);
   });
 });
 

@@ -16,8 +16,8 @@
  * `newEmbedder`) and the store for any backend; nothing else changes.
  */
 
-import { HashingEmbedder, Recursive, Retriever } from "@galdor/core/memory";
 import type { Chunk, Document } from "@galdor/core/memory";
+import { HashingEmbedder, Recursive, Retriever } from "@galdor/core/memory";
 import { openSqlite } from "@galdor/memory-sqlite";
 
 const doc: Document = {
@@ -41,7 +41,7 @@ const chunks: Chunk[] = pieces.map((c) => ({ ...c, id: `${doc.id}#${c.index}` })
 const embedder = new HashingEmbedder(256);
 const vectors = await embedder.embed(chunks.map((c) => c.text));
 chunks.forEach((c, i) => {
-  c.embedding = vectors[i];
+  c.embedding = vectors[i]!;
 });
 
 // 3. Persist them in a SQLite store.

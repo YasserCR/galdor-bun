@@ -19,12 +19,7 @@
  */
 
 import type { Logger, RunContext } from "../runtime/context.ts";
-import type { CompiledGraph, NodeFunc, Router } from "./graph.ts";
-import { END } from "./graph.ts";
 import { type Checkpoint, type Checkpointer, CheckpointReason } from "./checkpoint.ts";
-import { type Event, EventType } from "./event.ts";
-import { type Hooks, nodeAfter, nodeBefore, runAfter, runBefore } from "./hooks.ts";
-import { type GraphSpec, inspectGraph } from "./spec.ts";
 import {
   CheckpointerMissingRunIDError,
   CheckpointNotFoundError,
@@ -42,6 +37,11 @@ import {
   UnknownBranchLabelError,
   UnknownNodeError,
 } from "./errors.ts";
+import { type Event, EventType } from "./event.ts";
+import type { CompiledGraph, Router } from "./graph.ts";
+import { END } from "./graph.ts";
+import { type Hooks, nodeAfter, nodeBefore, runAfter, runBefore } from "./hooks.ts";
+import { type GraphSpec, inspectGraph } from "./spec.ts";
 
 const DEFAULT_MAX_STEPS = 100;
 
@@ -221,13 +221,7 @@ export class Runnable<S> {
     return this.#runLoop(state, ck.node, ck.step - 1, opts, true);
   }
 
-  async #runLoop(
-    initial: S,
-    startNode: string,
-    startStep: number,
-    opts: RunOptions<S>,
-    bypassInterrupt: boolean,
-  ): Promise<S> {
+  async #runLoop(initial: S, startNode: string, startStep: number, opts: RunOptions<S>, bypassInterrupt: boolean): Promise<S> {
     let state = initial;
     const start = Date.now();
     const runId = opts.runId ?? "";

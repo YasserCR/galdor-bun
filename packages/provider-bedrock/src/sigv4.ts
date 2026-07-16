@@ -88,7 +88,10 @@ function amzDates(now: Date): { amzDate: string; dateStamp: string } {
  * segment is escaped once more (slashes between segments are preserved).
  */
 function canonicalUri(pathname: string): string {
-  return pathname.split("/").map((seg) => encodeRfc3986(seg)).join("/");
+  return pathname
+    .split("/")
+    .map((seg) => encodeRfc3986(seg))
+    .join("/");
 }
 
 /**
@@ -137,8 +140,7 @@ export function signRequest(args: SignArgs): Record<string, string> {
   const signature = createHmac("sha256", key).update(stringToSign, "utf8").digest("hex");
 
   const authorization =
-    `${ALGORITHM} Credential=${args.credentials.accessKeyId}/${scope}, ` +
-    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+    `${ALGORITHM} Credential=${args.credentials.accessKeyId}/${scope}, ` + `SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
   const out: Record<string, string> = {
     "content-type": args.contentType,

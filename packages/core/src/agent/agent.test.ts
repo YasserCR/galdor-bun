@@ -1,25 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import {
-  type Capabilities,
-  type Event,
-  EventType,
-  type Provider,
-  type Request,
-  type Response,
-} from "../provider/index.ts";
+import type { Capabilities, Event, Provider, Request, Response } from "../provider/index.ts";
 import { assistantMessage, type Message, Role, textPart } from "../schema/index.ts";
 import { TestProvider } from "../testprovider/index.ts";
 import { defineTool, Registry } from "../tool/index.ts";
-import {
-  MaxIterationsError,
-  newReAct,
-  parsePlan,
-  parseReplan,
-  run,
-  runPlanAndExecute,
-  stripFences,
-} from "./index.ts";
+import { MaxIterationsError, newReAct, parsePlan, parseReplan, run, runPlanAndExecute, stripFences } from "./index.ts";
 
 const caps: Capabilities = {
   streaming: true,
@@ -88,10 +73,7 @@ describe("ReAct — tool loop", () => {
       handler: ({ a, b }) => ({ sum: a + b }),
     });
     const tools = new Registry(add);
-    const provider = new ScriptedProvider([
-      toolCallTurn("c1", "add", { a: 2, b: 3 }),
-      textTurn("the sum is 5"),
-    ]);
+    const provider = new ScriptedProvider([toolCallTurn("c1", "add", { a: 2, b: 3 }), textTurn("the sum is 5")]);
 
     const r = newReAct({ provider, tools, model: "m" });
     const final = await r.invoke({ messages: [], finalText: "", iterations: 0, stoppedAtIterationCap: false });
@@ -107,14 +89,8 @@ describe("ReAct — tool loop", () => {
     const echo = defineTool({ name: "echo", input: z.object({}), handler: () => ({}) });
     const tools = new Registry(echo);
     // Always asks for a tool → never terminates on its own.
-    const provider = new ScriptedProvider([
-      toolCallTurn("c1", "echo", {}),
-      toolCallTurn("c2", "echo", {}),
-      toolCallTurn("c3", "echo", {}),
-    ]);
-    await expect(
-      run({ provider, tools, model: "m", maxIterations: 2 }, "go"),
-    ).rejects.toBeInstanceOf(MaxIterationsError);
+    const provider = new ScriptedProvider([toolCallTurn("c1", "echo", {}), toolCallTurn("c2", "echo", {}), toolCallTurn("c3", "echo", {})]);
+    await expect(run({ provider, tools, model: "m", maxIterations: 2 }, "go")).rejects.toBeInstanceOf(MaxIterationsError);
   });
 });
 

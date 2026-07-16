@@ -180,14 +180,7 @@ export class S3VectorsStore implements Store {
   readonly #distance: DistanceMetric;
   readonly #client?: S3VectorsClient;
 
-  constructor(
-    api: S3VectorsAPI,
-    bucket: string,
-    index: string,
-    dim: number,
-    distance: DistanceMetric,
-    client?: S3VectorsClient,
-  ) {
+  constructor(api: S3VectorsAPI, bucket: string, index: string, dim: number, distance: DistanceMetric, client?: S3VectorsClient) {
     this.#api = api;
     this.#bucket = bucket;
     this.#index = index;
@@ -233,9 +226,7 @@ export class S3VectorsStore implements Store {
     const vectors = chunks.map((c) => {
       if (c.id === "") throw new Error("memory/s3vectors: Chunk.id is empty (caller must assign ids)");
       if (c.embedding === undefined || c.embedding.length !== this.#dim) {
-        throw new Error(
-          `memory/s3vectors: chunk "${c.id}" has ${c.embedding?.length ?? 0}-dim embedding; index is ${this.#dim}-dim`,
-        );
+        throw new Error(`memory/s3vectors: chunk "${c.id}" has ${c.embedding?.length ?? 0}-dim embedding; index is ${this.#dim}-dim`);
       }
       return { key: c.id, data: { float32: [...c.embedding] }, metadata: buildMetadata(c) };
     });

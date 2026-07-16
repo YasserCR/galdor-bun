@@ -73,23 +73,19 @@ export interface GraphSpec {
  * @returns the graph's topology as a plain JSON-able object.
  */
 export function inspectGraph<S>(g: CompiledGraph<S>): GraphSpec {
-  const nodes: NodeSpec[] = [...g.nodes.keys()].sort().map((name) =>
-    g.interruptBefore.has(name) ? { name, interrupt: true } : { name },
-  );
+  const nodes: NodeSpec[] = [...g.nodes.keys()].sort().map((name) => (g.interruptBefore.has(name) ? { name, interrupt: true } : { name }));
 
   const edges: EdgeSpec[] = [...g.staticEdges.entries()]
     .map(([from, to]) => ({ from, to }))
     .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
 
-  const conditional: ConditionalEdgeSpec[] = [...g.conditionalEdges.keys()]
-    .sort()
-    .map((from) => {
-      const bm = g.branchMaps.get(from);
-      if (!bm) return { from };
-      const labels: Record<string, string> = {};
-      for (const label of [...bm.keys()].sort()) labels[label] = bm.get(label)!;
-      return { from, labels };
-    });
+  const conditional: ConditionalEdgeSpec[] = [...g.conditionalEdges.keys()].sort().map((from) => {
+    const bm = g.branchMaps.get(from);
+    if (!bm) return { from };
+    const labels: Record<string, string> = {};
+    for (const label of [...bm.keys()].sort()) labels[label] = bm.get(label)!;
+    return { from, labels };
+  });
 
   return { entry: g.entry, nodes, edges, conditional };
 }

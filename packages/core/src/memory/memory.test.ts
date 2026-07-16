@@ -1,12 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  assistantMessage,
-  type Message,
-  messageText,
-  Role,
-  systemMessage,
-  userMessage,
-} from "../schema/index.ts";
+import { assistantMessage, type Message, messageText, Role, systemMessage, userMessage } from "../schema/index.ts";
 import {
   type Chunk,
   type Embedder,
@@ -23,25 +16,14 @@ import {
 describe("Window", () => {
   test("no caps ⇒ no trimming", async () => {
     const w = new Window();
-    w.appendAll([
-      systemMessage("you are helpful"),
-      userMessage("a"),
-      assistantMessage("b"),
-      userMessage("c"),
-    ]);
+    w.appendAll([systemMessage("you are helpful"), userMessage("a"), assistantMessage("b"), userMessage("c")]);
     const out = await w.snapshot();
     expect(out).toHaveLength(4);
   });
 
   test("trims to maxMessages, keeping the system prompt and newest turns", async () => {
     const w = new Window({ maxMessages: 3 });
-    w.appendAll([
-      systemMessage("you are helpful"),
-      userMessage("a"),
-      assistantMessage("b"),
-      userMessage("c"),
-      assistantMessage("d"),
-    ]);
+    w.appendAll([systemMessage("you are helpful"), userMessage("a"), assistantMessage("b"), userMessage("c"), assistantMessage("d")]);
     const out = await w.snapshot();
     expect(out).toHaveLength(3);
     expect(out[0]?.role).toBe(Role.System);
@@ -52,12 +34,7 @@ describe("Window", () => {
   test("trims to the token budget, preserving system", async () => {
     const w = new Window({ maxTokens: 30 });
     const big = "x".repeat(60); // 15 tokens each at 4 chars/token
-    w.appendAll([
-      systemMessage("sys"),
-      userMessage(big),
-      assistantMessage(big),
-      userMessage(big),
-    ]);
+    w.appendAll([systemMessage("sys"), userMessage(big), assistantMessage(big), userMessage(big)]);
     const out = await w.snapshot();
     expect(out.length).toBeLessThan(4);
     expect(out[0]?.role).toBe(Role.System);
@@ -72,13 +49,7 @@ describe("Window", () => {
         },
       },
     });
-    w.appendAll([
-      systemMessage("sys"),
-      userMessage("a"),
-      assistantMessage("b"),
-      userMessage("c"),
-      assistantMessage("d"),
-    ]);
+    w.appendAll([systemMessage("sys"), userMessage("a"), assistantMessage("b"), userMessage("c"), assistantMessage("d")]);
     const out = await w.snapshot();
     expect(out).toHaveLength(3); // sys + summary + 1 kept
     expect(out[1]?.name).toBe("summary");
@@ -106,17 +77,9 @@ describe("Window", () => {
       },
     });
     const big = "x".repeat(60);
-    w.appendAll([
-      systemMessage("sys"),
-      userMessage(big),
-      assistantMessage(big),
-      userMessage(big),
-      assistantMessage(big),
-    ]);
+    w.appendAll([systemMessage("sys"), userMessage(big), assistantMessage(big), userMessage(big), assistantMessage(big)]);
     const out = await w.snapshot();
-    const conversational = out.filter(
-      (m) => m.name !== "summary" && m.role !== Role.System,
-    ).length;
+    const conversational = out.filter((m) => m.name !== "summary" && m.role !== Role.System).length;
     expect(conversational).toBe(0);
   });
 
@@ -291,11 +254,7 @@ describe("HashingEmbedder", () => {
 
   test("lexical overlap drives cosine similarity", async () => {
     const e = new HashingEmbedder(512);
-    const vecs = await e.embed([
-      "quito ecuador capital",
-      "quito ecuador city",
-      "unrelated gardening tips",
-    ]);
+    const vecs = await e.embed(["quito ecuador capital", "quito ecuador city", "unrelated gardening tips"]);
     const dot = (a: number[], b: number[]) => a.reduce((acc, x, i) => acc + x * (b[i] ?? 0), 0);
     const near = dot(vecs[0]!, vecs[1]!);
     const far = dot(vecs[0]!, vecs[2]!);
@@ -329,10 +288,13 @@ describe("Retriever", () => {
   test("errors when the embedder returns the wrong vector count", async () => {
     const cases: Record<string, number[][]> = {
       "zero vectors": [],
-      "too many vectors": [[1, 2, 3], [4, 5, 6]],
+      "too many vectors": [
+        [1, 2, 3],
+        [4, 5, 6],
+      ],
       "empty vector": [[]],
     };
-    for (const [name, vecs] of Object.entries(cases)) {
+    for (const [_name, vecs] of Object.entries(cases)) {
       const embedder: Embedder = {
         async embed() {
           return vecs;
@@ -369,5 +331,9 @@ describe("Retriever", () => {
 });
 
 // Touch the Summarizer type import so it is exercised.
-const _summarizerType: Summarizer = { async summarize() { return ""; } };
+const _summarizerType: Summarizer = {
+  async summarize() {
+    return "";
+  },
+};
 void _summarizerType;

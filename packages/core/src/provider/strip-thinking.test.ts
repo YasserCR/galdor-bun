@@ -1,19 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  assistantMessage,
-  ContentType,
-  type Message,
-  messageText,
-  type Usage,
-} from "../schema/index.ts";
-import {
-  type Capabilities,
-  type Event,
-  EventType,
-  type Provider,
-  type Request,
-  type Response,
-} from "./index.ts";
+import { assistantMessage, ContentType, type Message, messageText, type Usage } from "../schema/index.ts";
+import { type Capabilities, type Event, EventType, type Provider, type Request, type Response } from "./index.ts";
 import { extractThinkingBlocks, stripThinkingBlocks } from "./strip-thinking.ts";
 
 const caps = (): Capabilities => ({
@@ -120,11 +107,7 @@ describe("stripThinkingBlocks (stream)", () => {
   });
 
   test("passes through text whose '<' is not a think tag", async () => {
-    const events: Event[] = [
-      { type: EventType.MessageStart, model: "m" },
-      delta("a < b"),
-      stop(),
-    ];
+    const events: Event[] = [{ type: EventType.MessageStart, model: "m" }, delta("a < b"), stop()];
     const p = stripThinkingBlocks(stub(response(""), events));
     expect(await collectDeltas(p.stream(req))).toBe("a < b");
   });

@@ -20,15 +20,11 @@
  * No collector and no network are involved — the spans live entirely in process.
  */
 
-import {
-  setupTracing,
-  instrumentProvider,
-  traceHooks,
-} from "@galdor/core/observability";
-import { Graph, START, END } from "@galdor/core/graph";
+import { END, Graph, START } from "@galdor/core/graph";
+import { instrumentProvider, setupTracing, traceHooks } from "@galdor/core/observability";
+import { messageText, userMessage } from "@galdor/core/schema";
+import { runStatus, type Span, spanDuration } from "@galdor/core/store";
 import { TestProvider } from "@galdor/core/testprovider";
-import { userMessage, messageText } from "@galdor/core/schema";
-import { spanDuration, runStatus, type Span } from "@galdor/core/store";
 
 interface TraceState {
   topic: string;
@@ -42,10 +38,7 @@ const runId = "trace-demo";
 try {
   // A scripted provider, wrapped so each generate() call is traced.
   const base = new TestProvider({
-    responses: [
-      "Quito is the high-altitude capital of Ecuador, in the Andes.",
-      "Quito: Ecuador's Andean capital.",
-    ],
+    responses: ["Quito is the high-altitude capital of Ecuador, in the Andes.", "Quito: Ecuador's Andean capital."],
   });
   const provider = instrumentProvider(base, tracing.tracer, { captureContent: true });
 
@@ -53,17 +46,11 @@ try {
   // nests under the node span (which nests under the run span).
   const graph = new Graph<TraceState>()
     .addNode("research", async (s, ctx) => {
-      const resp = await provider.generate(
-        { model: "demo", messages: [userMessage(`Tell me about ${s.topic}.`)] },
-        ctx,
-      );
+      const resp = await provider.generate({ model: "demo", messages: [userMessage(`Tell me about ${s.topic}.`)] }, ctx);
       return { ...s, draft: messageText(resp.message) };
     })
     .addNode("summarize", async (s, ctx) => {
-      const resp = await provider.generate(
-        { model: "demo", messages: [userMessage(`Summarize in one line: ${s.draft}`)] },
-        ctx,
-      );
+      const resp = await provider.generate({ model: "demo", messages: [userMessage(`Summarize in one line: ${s.draft}`)] }, ctx);
       return { ...s, summary: messageText(resp.message) };
     })
     .addEdge(START, "research")
@@ -71,10 +58,7 @@ try {
     .addEdge("summarize", END)
     .compile();
 
-  const final = await graph.invoke(
-    { topic: "Quito", draft: "", summary: "" },
-    { runId, hooks: traceHooks(tracing.tracer) },
-  );
+  const final = await graph.invoke({ topic: "Quito", draft: "", summary: "" }, { runId, hooks: traceHooks(tracing.tracer) });
 
   console.log("=== run output ===");
   console.log("summary:", final.summary);

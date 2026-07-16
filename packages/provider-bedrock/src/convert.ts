@@ -15,17 +15,17 @@
 
 import { InvalidRequestError, type Request, type Response, type ToolChoice } from "@galdor/core/provider";
 import {
-  ContentType,
   type ContentPart,
+  ContentType,
   type ImageContent,
   type JSONValue,
   type Message,
   messageText,
   Role,
   type StopReason,
-  textPart,
   type ToolCall,
   type ToolDef,
+  textPart,
   type Usage,
 } from "@galdor/core/schema";
 
@@ -288,7 +288,7 @@ export function buildConverseRequest(req: Request): ConverseRequest {
 
   // Forward only the user_id metadata, matching the other galdor adapters; other
   // keys are ignored per the Request.metadata contract.
-  const uid = req.metadata?.["user_id"];
+  const uid = req.metadata?.user_id;
   if (uid) out.requestMetadata = { user_id: uid };
 
   return out;
@@ -353,7 +353,8 @@ export function responseFromWire(body: ConverseResponse, raw?: Uint8Array): Resp
       toolCalls.push({ id: b.toolUse.toolUseId ?? "", name: b.toolUse.name ?? "", arguments: (b.toolUse.input ?? {}) as JSONValue });
     } else if (b.reasoningContent?.reasoningText) {
       const rt = b.reasoningContent.reasoningText;
-      if (rt.text) message.content.push({ type: ContentType.Thinking, text: rt.text, ...(rt.signature ? { signature: rt.signature } : {}) });
+      if (rt.text)
+        message.content.push({ type: ContentType.Thinking, text: rt.text, ...(rt.signature ? { signature: rt.signature } : {}) });
     }
   }
   if (toolCalls.length > 0) message.toolCalls = toolCalls;

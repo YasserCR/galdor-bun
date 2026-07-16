@@ -5,6 +5,7 @@
  * conversion, delete-by-documentId across pages, and idempotent add by id.
  */
 import { describe, expect, test } from "bun:test";
+import type { DistanceMetric } from "@aws-sdk/client-s3vectors";
 import type { Chunk } from "@galdor/core/memory";
 import { Retriever } from "@galdor/core/memory";
 import { openS3Vectors, type S3VectorsAPI } from "./index.ts";
@@ -14,13 +15,13 @@ type Vec = { key: string; data: { float32: number[] }; metadata?: Record<string,
 /** An in-memory fake of the S3 Vectors API, recording calls for assertions. */
 class FakeAPI implements S3VectorsAPI {
   vectors = new Map<string, Vec>();
-  created: { dimension: number; distanceMetric: string; nonFilterable?: string[] } | undefined;
+  created: { dimension: number; distanceMetric: DistanceMetric; nonFilterable?: string[] } | undefined;
   indexExists: boolean;
   existingDim: number | undefined;
   // Override query behavior per-test (default returns all stored, distance 0).
   onQuery?: (input: { topK: number; filter?: Record<string, unknown> }) => {
     vectors?: { key?: string; distance?: number; metadata?: Record<string, unknown> }[];
-    distanceMetric?: string;
+    distanceMetric?: DistanceMetric;
     nextToken?: string;
   };
 
@@ -39,10 +40,10 @@ class FakeAPI implements S3VectorsAPI {
   }
   async createIndex(i: {
     dimension: number;
-    distanceMetric: string;
+    distanceMetric: DistanceMetric;
     metadataConfiguration?: { nonFilterableMetadataKeys: string[] };
   }) {
-    const c: { dimension: number; distanceMetric: string; nonFilterable?: string[] } = {
+    const c: { dimension: number; distanceMetric: DistanceMetric; nonFilterable?: string[] } = {
       dimension: i.dimension,
       distanceMetric: i.distanceMetric,
     };
@@ -57,11 +58,13 @@ class FakeAPI implements S3VectorsAPI {
   }
   async queryVectors(i: { topK: number; filter?: Record<string, unknown> }) {
     if (this.onQuery) return this.onQuery(i);
-    const vectors = [...this.vectors.values()].map((v) => ({ key: v.key, distance: 0, metadata: v.metadata }));
-    return { vectors, distanceMetric: "cosine" as const };
+    // Spread `metadata` only when present: under exactOptionalPropertyTypes an
+    // explicit `undefined` is not assignable to an optional property.
+    const vectors = [...this.vectors.values()].map((v) => ({ key: v.key, distance: 0, ...(v.metadata ? { metadata: v.metadata } : {}) }));
+    return { vectors, distanceMetric: "cosine" as DistanceMetric };
   }
   async listVectors(_i: { maxResults: number; nextToken?: string }) {
-    const vectors = [...this.vectors.values()].map((v) => ({ key: v.key, metadata: v.metadata }));
+    const vectors = [...this.vectors.values()].map((v) => ({ key: v.key, ...(v.metadata ? { metadata: v.metadata } : {}) }));
     return { vectors };
   }
   async deleteVectors(i: { keys: string[] }) {
@@ -139,9 +142,7 @@ describe("add / retrieve round-trip", () => {
     const store = await openS3Vectors({ bucket: "b", dim: 4, api: new FakeAPI() });
     await expect(store.add([chunk({ id: "", embedding: vec(1, 0, 0, 0) })])).rejects.toThrow(/id is empty/);
     await expect(store.add([chunk({ id: "c", embedding: vec(1, 0) })])).rejects.toThrow(/2-dim/);
-    await expect(
-      store.add([chunk({ id: "c", embedding: vec(1, 0, 0, 0), metadata: { __document_id: "x" } })]),
-    ).rejects.toThrow(/reserved/);
+    await expect(store.add([chunk({ id: "c", embedding: vec(1, 0, 0, 0), metadata: { __document_id: "x" } })])).rejects.toThrow(/reserved/);
   });
 });
 

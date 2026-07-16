@@ -65,6 +65,11 @@ unchanged.
 | `@galdor/provider-anthropic` | Anthropic (Claude Messages API) — tool use, vision, extended thinking, structured output. |
 | `@galdor/provider-openai` | OpenAI Chat Completions, plus any OpenAI-compatible backend (Groq, Together, DeepSeek, vLLM, Ollama, …) via `baseURL`. |
 | `@galdor/provider-google` | Google Gemini. |
+| `@galdor/provider-bedrock` | Amazon Bedrock (Converse API) with the AWS credential chain and SigV4 built in. |
+| `@galdor/providerset` | Pick any provider by name or from the environment, incl. OpenAI-compatible aliases. |
+| `@galdor/memory-sqlite` | Embedded memory store: FTS5 lexical (BM25) + cosine vector search. |
+| `@galdor/memory-okf` | Open Knowledge Format bundles (markdown + frontmatter) as a BM25 store, with a ReAct search tool. |
+| `@galdor/memory-qdrant` · `-pgvector` · `-s3vectors` | Vector memory backends. |
 | `@galdor/mcp` | Model Context Protocol client + server (JSON-RPC 2.0 over stdio, SSE and Streamable HTTP). |
 | `@galdor/a2a` | Agent-to-Agent protocol client + server (JSON-RPC 2.0 over HTTP). |
 | `@galdor/dashboard` | Embedded observability UI served over `Bun.serve`. |

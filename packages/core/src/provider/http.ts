@@ -21,12 +21,7 @@
  * @param signal - Optional caller abort signal, combined with the timeout.
  * @returns The response once headers are received.
  */
-export async function fetchWithHeaderTimeout(
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<Response> {
+export async function fetchWithHeaderTimeout(url: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
   // No timeout configured: a plain fetch honoring just the caller's signal.
   if (!timeoutMs || timeoutMs <= 0) {
     return fetch(url, signal ? { ...init, signal } : init);

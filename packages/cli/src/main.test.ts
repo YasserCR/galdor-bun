@@ -37,11 +37,7 @@ async function runCLI(args: string[], env: Record<string, string> = {}): Promise
     stdout: "pipe",
     stderr: "pipe",
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { code, stdout, stderr };
 }
 
@@ -146,10 +142,9 @@ describe("council", () => {
     );
     const srv = mockOpenAI(["swarm says hello"]);
     try {
-      const r = await runCLI(
-        ["council", "--config", cfg, "--provider", "openai", "--model", "mock", "--base-url", srv.baseURL, "hello"],
-        { OPENAI_API_KEY: "dummy" },
-      );
+      const r = await runCLI(["council", "--config", cfg, "--provider", "openai", "--model", "mock", "--base-url", srv.baseURL, "hello"], {
+        OPENAI_API_KEY: "dummy",
+      });
       expect(r.code).toBe(0);
       expect(r.stdout.trim()).toBe("swarm says hello");
     } finally {
@@ -308,17 +303,7 @@ describe("mcp", () => {
   });
 
   test("call invokes a builtin over stdio", async () => {
-    const r = await runCLI([
-      "mcp",
-      "call",
-      "math",
-      '{"op":"add","a":2,"b":3}',
-      "--",
-      process.execPath,
-      MAIN,
-      "mcp",
-      "serve",
-    ]);
+    const r = await runCLI(["mcp", "call", "math", '{"op":"add","a":2,"b":3}', "--", process.execPath, MAIN, "mcp", "serve"]);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain('"result":5');
   });
@@ -370,10 +355,7 @@ describe("config-driven verbs (YAML version: 1)", () => {
     // anthropic/openai. The alias routes to the OpenAI adapter with our base_url.
     const srv = mockOpenAI(["done via groq"]);
     const cfg = join(workDir, "alias.yaml");
-    await writeFile(
-      cfg,
-      ["version: 1", "agent:", "  provider: groq", "  model: mock", `  base_url: ${srv.baseURL}`].join("\n"),
-    );
+    await writeFile(cfg, ["version: 1", "agent:", "  provider: groq", "  model: mock", `  base_url: ${srv.baseURL}`].join("\n"));
     try {
       const r = await runCLI(["cast", "-c", cfg, "hi"], { GROQ_API_KEY: "dummy" });
       expect(r.code).toBe(0);

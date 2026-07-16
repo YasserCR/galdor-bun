@@ -8,27 +8,27 @@ import { capRaw, looksLikeJSONStart, parseJSON } from "./parse_json.ts";
 
 describe("parseJSON", () => {
   test("parses a bare object", () => {
-    expect(parseJSON('{"a":1}')).toEqual({ a: 1 });
+    expect(parseJSON<{ a: number }>('{"a":1}')).toEqual({ a: 1 });
   });
 
   test("strips a ```json fence", () => {
-    expect(parseJSON("```json\n{\"a\":1}\n```")).toEqual({ a: 1 });
+    expect(parseJSON<{ a: number }>('```json\n{"a":1}\n```')).toEqual({ a: 1 });
   });
 
   test("strips a bare fence", () => {
-    expect(parseJSON("```\n[1,2,3]\n```")).toEqual([1, 2, 3]);
+    expect(parseJSON<number[]>("```\n[1,2,3]\n```")).toEqual([1, 2, 3]);
   });
 
   test("tolerates leading prose", () => {
-    expect(parseJSON('Sure! Here is the JSON: {"a":1}')).toEqual({ a: 1 });
+    expect(parseJSON<{ a: number }>('Sure! Here is the JSON: {"a":1}')).toEqual({ a: 1 });
   });
 
   test("tolerates trailing prose after a valid value", () => {
-    expect(parseJSON('{"a":1}\n\nHope that helps!')).toEqual({ a: 1 });
+    expect(parseJSON<{ a: number }>('{"a":1}\n\nHope that helps!')).toEqual({ a: 1 });
   });
 
   test("parses a top-level array", () => {
-    expect(parseJSON('[{"a":1},{"b":2}]')).toEqual([{ a: 1 }, { b: 2 }]);
+    expect(parseJSON<Array<Record<string, number>>>('[{"a":1},{"b":2}]')).toEqual([{ a: 1 }, { b: 2 }]);
   });
 
   test("does NOT repair trailing commas — throws BadOutputError", () => {

@@ -17,13 +17,6 @@
  */
 
 import {
-  assistantMessage,
-  ContentType,
-  type Message,
-  messageText,
-  type Usage,
-} from "../schema/index.ts";
-import {
   type Capabilities,
   type Event,
   EventType,
@@ -32,6 +25,7 @@ import {
   type Response,
   type RunContext,
 } from "../provider/index.ts";
+import { assistantMessage, ContentType, messageText, type Usage } from "../schema/index.ts";
 
 /**
  * Thrown when a {@link TestProvider} receives a call after its script has been

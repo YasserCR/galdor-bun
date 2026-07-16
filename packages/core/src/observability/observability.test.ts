@@ -4,24 +4,13 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import {
-  BasicTracerProvider,
-  InMemorySpanExporter,
-  SimpleSpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
-import type { Tracer } from "@opentelemetry/api";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Tracer } from "@opentelemetry/api";
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { END, Graph, type GraphSpec, mergeHooks, START } from "../graph/index.ts";
-import {
-  type Capabilities,
-  type Event,
-  EventType,
-  type Provider,
-  type Request,
-  type Response,
-} from "../provider/index.ts";
+import { type Capabilities, type Event, EventType, type Provider, type Request, type Response } from "../provider/index.ts";
 import { messageText, Role, StopReason, textPart, thinkingPart, userMessage } from "../schema/index.ts";
 import { TestProvider } from "../testprovider/index.ts";
 import {
@@ -34,11 +23,11 @@ import {
   AttrGenAIUsageOutputTokens,
   instrumentProvider,
   recordGraphSpec,
-  setupTracing,
   SpanGraphNode,
   SpanGraphRun,
   SpanProviderGenerate,
   SQLiteSpanExporter,
+  setupTracing,
   traceHooks,
 } from "./index.ts";
 

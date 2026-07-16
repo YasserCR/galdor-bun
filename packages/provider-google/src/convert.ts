@@ -10,8 +10,8 @@
 
 import { InvalidRequestError, type Request, type Response, type ToolChoice } from "@galdor/core/provider";
 import {
-  ContentType,
   type ContentPart,
+  ContentType,
   type ImageContent,
   type JSONValue,
   type Message,
@@ -175,9 +175,7 @@ function imageToWire(img: ImageContent): WireBlob {
     return { mimeType: img.media, data: toBase64(img.data) };
   }
   if (img.url && img.url !== "") {
-    throw invalidRequest(
-      "google: Gemini does not accept image URLs in inline content; fetch the bytes or upload via the File API",
-    );
+    throw invalidRequest("google: Gemini does not accept image URLs in inline content; fetch the bytes or upload via the File API");
   }
   throw invalidRequest("google: image part with no data");
 }

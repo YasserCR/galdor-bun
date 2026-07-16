@@ -72,11 +72,7 @@ export class EmbedError extends Error {
    * @param body Response body snippet (already trimmed/truncated by the caller).
    */
   constructor(status: number, url: string, body: string) {
-    super(
-      body === ""
-        ? `embedder: HTTP ${status} from ${url}`
-        : `embedder: HTTP ${status} from ${url}: ${body}`,
-    );
+    super(body === "" ? `embedder: HTTP ${status} from ${url}` : `embedder: HTTP ${status} from ${url}: ${body}`);
     this.status = status;
     this.url = url;
     this.body = body;
@@ -134,8 +130,7 @@ export class HTTPEmbedder implements Embedder {
       throw new Error(`embedder: unknown shape "${String(shape)}"`);
     }
     const batch = cfg.batchSize !== undefined && cfg.batchSize > 0 ? cfg.batchSize : DEFAULT_BATCH_SIZE;
-    const timeout =
-      cfg.timeoutMs !== undefined && cfg.timeoutMs > 0 ? cfg.timeoutMs : DEFAULT_TIMEOUT_MS;
+    const timeout = cfg.timeoutMs !== undefined && cfg.timeoutMs > 0 ? cfg.timeoutMs : DEFAULT_TIMEOUT_MS;
 
     let u = cfg.url.replace(/\/+$/, "");
     if (shape === "tei") {
@@ -253,9 +248,7 @@ export class HTTPEmbedder implements Embedder {
     // response leaves a hole — error instead of returning missing embeddings.
     for (let i = 0; i < n; i++) {
       if (vecs[i] == null) {
-        throw new Error(
-          `embedder: openai response missing embedding for input ${i} (${data.length} of ${n} returned)`,
-        );
+        throw new Error(`embedder: openai response missing embedding for input ${i} (${data.length} of ${n} returned)`);
       }
     }
     return vecs as number[][];

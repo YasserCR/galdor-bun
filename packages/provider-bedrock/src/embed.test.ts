@@ -27,7 +27,7 @@ describe("BedrockEmbedder (Titan)", () => {
     let signed = false;
     const url = serve(async (req) => {
       signed = (req.headers.get("authorization") ?? "").startsWith("AWS4-HMAC-SHA256");
-      const body = await req.json();
+      const body = (await req.json()) as { inputText: string };
       seen.push(body);
       // Echo a 4-dim vector derived from the input length.
       return Response.json({ embedding: [body.inputText.length, 0, 0, 0] });

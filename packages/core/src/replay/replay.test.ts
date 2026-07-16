@@ -3,21 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-  type Capabilities,
-  collectStream,
-  type Response,
-} from "../provider/index.ts";
-import {
-  assistantMessage,
-  type Message,
-  StopReason,
-  systemMessage,
-  type ToolDef,
-  type Usage,
-  userMessage,
-} from "../schema/index.ts";
-import { Store, type Span } from "../store/index.ts";
+import { type Capabilities, collectStream, type Response } from "../provider/index.ts";
+import { assistantMessage, type Message, StopReason, systemMessage, type ToolDef, type Usage, userMessage } from "../schema/index.ts";
+import { type Span, Store } from "../store/index.ts";
 import {
   CURRENT_FIXTURE_VERSION,
   ExhaustedError,
@@ -140,17 +128,13 @@ describe("strict mode", () => {
 
   test("throws PromptMismatchError on a mismatched call", async () => {
     const p = new ReplayProvider([call([userMessage("q1")], "a1")], "strict");
-    await expect(p.generate({ model: "m", messages: [userMessage("WRONG")] })).rejects.toBeInstanceOf(
-      PromptMismatchError,
-    );
+    await expect(p.generate({ model: "m", messages: [userMessage("WRONG")] })).rejects.toBeInstanceOf(PromptMismatchError);
   });
 
   test("throws ExhaustedError past the last recorded call", async () => {
     const p = new ReplayProvider([call([userMessage("q1")], "a1")], "strict");
     await p.generate({ model: "m", messages: [userMessage("q1")] });
-    await expect(p.generate({ model: "m", messages: [userMessage("q1")] })).rejects.toBeInstanceOf(
-      ExhaustedError,
-    );
+    await expect(p.generate({ model: "m", messages: [userMessage("q1")] })).rejects.toBeInstanceOf(ExhaustedError);
   });
 
   test("reset rewinds the counter", async () => {
@@ -203,9 +187,7 @@ describe("lenient mode", () => {
 
   test("throws UnknownPromptError for an unrecorded prompt", async () => {
     const p = new ReplayProvider([call([userMessage("q1")], "a1")], "lenient");
-    await expect(p.generate({ model: "m", messages: [userMessage("nope")] })).rejects.toBeInstanceOf(
-      UnknownPromptError,
-    );
+    await expect(p.generate({ model: "m", messages: [userMessage("nope")] })).rejects.toBeInstanceOf(UnknownPromptError);
   });
 });
 
@@ -249,10 +231,7 @@ describe("loadFromStore", () => {
         "gen_ai.completion": JSON.stringify(assistantMessage(a)),
       },
     });
-    store.insertSpans([
-      span("s2", "galdor.provider.stream", 20n, "q2", "a2"),
-      span("s1", "galdor.provider.generate", 10n, "q1", "a1"),
-    ]);
+    store.insertSpans([span("s2", "galdor.provider.stream", 20n, "q2", "a2"), span("s1", "galdor.provider.generate", 10n, "q1", "a1")]);
 
     const rec = loadFromStore(store, "run1", { note: "from store" });
     store.close();

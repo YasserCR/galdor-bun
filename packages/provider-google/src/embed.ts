@@ -130,9 +130,7 @@ export class GoogleEmbedder implements Embedder {
         accept: "application/json",
         // Prefer a bearer token (OAuth/Vertex) when supplied; otherwise send the
         // key in the header (not as ?key=) so it doesn't leak into logs.
-        ...(this.#accessToken
-          ? { authorization: `Bearer ${this.#accessToken}` }
-          : { "x-goog-api-key": this.#apiKey }),
+        ...(this.#accessToken ? { authorization: `Bearer ${this.#accessToken}` } : { "x-goog-api-key": this.#apiKey }),
         ...(this.#userAgent ? { "user-agent": this.#userAgent } : {}),
       },
       body: JSON.stringify({ requests }),

@@ -1,11 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  APIError,
-  classify,
-  ContextLengthError,
-  parseRetryAfter,
-  RateLimitError,
-} from "./errors.ts";
+import { APIError, ContextLengthError, classify, parseRetryAfter, RateLimitError } from "./errors.ts";
 
 describe("provider error classification", () => {
   test("classify promotes by kind", () => {

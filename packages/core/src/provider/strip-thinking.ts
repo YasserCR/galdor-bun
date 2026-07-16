@@ -14,14 +14,7 @@
  */
 
 import { ContentType, type Message, thinkingPart } from "../schema/index.ts";
-import {
-  type Event,
-  EventType,
-  type Provider,
-  type Request,
-  type Response,
-  type RunContext,
-} from "./index.ts";
+import { type Event, EventType, type Provider, type Request, type Response, type RunContext } from "./index.ts";
 
 /**
  * Matches a complete inline thinking block. Non-greedy so multiple blocks in
@@ -166,10 +159,7 @@ function extractText(input: string): [string, string[], boolean] {
  * Transform an event stream, rewriting content deltas on the fly and the
  * terminal message in the same way the non-streaming path rewrites a response.
  */
-async function* stripStream(
-  inner: AsyncIterable<Event>,
-  collect: boolean,
-): AsyncIterable<Event> {
+async function* stripStream(inner: AsyncIterable<Event>, collect: boolean): AsyncIterable<Event> {
   // buf holds either the tail of forwarded text that might begin an open tag,
   // or — while inside a block — the recent text scanned for the close tag.
   let buf = "";

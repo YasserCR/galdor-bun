@@ -6,7 +6,7 @@
  * ({@link llmJudge}), and adapters ({@link scorerFunc}, {@link named}).
  */
 
-import { type Provider } from "../provider/index.ts";
+import type { Provider } from "../provider/index.ts";
 import { messageText, systemMessage, userMessage } from "../schema/index.ts";
 import { type Case, EvalError, type Score, type Scorer } from "./types.ts";
 
@@ -140,10 +140,7 @@ export function regex(pattern: string): Scorer {
  * @param fn - The scoring callback.
  * @returns A {@link Scorer} that delegates `score` to `fn`.
  */
-export function scorerFunc(
-  name: string,
-  fn: (c: Case, actual: string, signal?: AbortSignal) => Promise<Score>,
-): Scorer {
+export function scorerFunc(name: string, fn: (c: Case, actual: string, signal?: AbortSignal) => Promise<Score>): Scorer {
   return {
     name: () => name,
     score: (c, actual, signal) => fn(c, actual, signal),
@@ -184,8 +181,7 @@ export interface LLMJudgeOptions {
   maxTokens?: number;
 }
 
-const JUDGE_SYSTEM_BASE =
-  `You are an evaluation judge. Read the candidate answer and rate it on a 0..100 scale where:
+const JUDGE_SYSTEM_BASE = `You are an evaluation judge. Read the candidate answer and rate it on a 0..100 scale where:
   100 = perfect, exactly matches what's expected
    50 = partially correct, on-topic but flawed
     0 = irrelevant or wrong
@@ -231,7 +227,7 @@ export function llmJudge(opts: LLMJudgeOptions): Scorer {
 
       let sys = JUDGE_SYSTEM_BASE;
       if (opts.rubric && opts.rubric !== "") {
-        sys += "\n\nEvaluation criteria:\n" + opts.rubric;
+        sys += `\n\nEvaluation criteria:\n${opts.rubric}`;
       }
       const user = buildJudgeUserPrompt(c, actual);
 
@@ -256,7 +252,7 @@ export function llmJudge(opts: LLMJudgeOptions): Scorer {
         return {
           value: 0,
           pass: false,
-          explanation: "could not parse score from judge reply: " + raw,
+          explanation: `could not parse score from judge reply: ${raw}`,
         };
       }
       let value = n / 100;
@@ -273,11 +269,11 @@ export function llmJudge(opts: LLMJudgeOptions): Scorer {
 
 /** Formats the case + actual for the judge. `expected` is only shown when set. */
 function buildJudgeUserPrompt(c: Case, actual: string): string {
-  let b = "INPUT:\n" + c.input;
+  let b = `INPUT:\n${c.input}`;
   if (c.expected && c.expected !== "") {
-    b += "\n\nEXPECTED REFERENCE:\n" + c.expected;
+    b += `\n\nEXPECTED REFERENCE:\n${c.expected}`;
   }
-  b += "\n\nCANDIDATE ANSWER:\n" + actual;
+  b += `\n\nCANDIDATE ANSWER:\n${actual}`;
   return b;
 }
 

@@ -12,8 +12,8 @@
 
 import { type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
 import { ContentType, type Message, Role, type StopReason, type Usage } from "@galdor/core/schema";
-import { classifyStreamError, normalizeHTTPError } from "./errors.ts";
 import type { MessageRequest } from "./convert.ts";
+import { classifyStreamError, normalizeHTTPError } from "./errors.ts";
 
 /**
  * Token-count fields shared by the `message_start` and `message_delta` usage
@@ -164,7 +164,12 @@ export async function* streamMessages(
       if (data === undefined) continue;
       // handleEvent throws on a mid-stream `error` frame; the throw propagates
       // through `yield*` to the `for await` consumer.
-      yield* handleEvent(data, { toolIndex, usage, reasoning }, (m) => (model = m), (sr) => (stopReason = sr));
+      yield* handleEvent(
+        data,
+        { toolIndex, usage, reasoning },
+        (m) => (model = m),
+        (sr) => (stopReason = sr),
+      );
     }
   }
 

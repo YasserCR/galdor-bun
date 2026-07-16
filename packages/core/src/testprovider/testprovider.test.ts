@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { messageText, userMessage } from "../schema/index.ts";
 import { collectStream } from "../provider/index.ts";
+import { messageText, userMessage } from "../schema/index.ts";
 import { ScriptExhaustedError, TestProvider } from "./index.ts";
 
 const req = (text: string) => ({ model: "test", messages: [userMessage(text)] });
@@ -39,9 +39,7 @@ describe("TestProvider.generate", () => {
 
   test("jsonResponses are JSON-encoded into the text", async () => {
     const p = new TestProvider({ jsonResponses: [{ intent: "buy", amount: 42 }] });
-    expect(messageText((await p.generate(req("x"))).message)).toBe(
-      '{"intent":"buy","amount":42}',
-    );
+    expect(messageText((await p.generate(req("x"))).message)).toBe('{"intent":"buy","amount":42}');
   });
 
   test("records requests and reset rewinds", async () => {

@@ -7,9 +7,9 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { userMessage } from "../schema/index.ts";
+import { TestProvider } from "../testprovider/index.ts";
 import type { Capabilities } from "./index.ts";
 import { generateStructured } from "./index.ts";
-import { TestProvider } from "../testprovider/index.ts";
 
 const Recipe = z.object({ title: z.string(), minutes: z.number() });
 const caps = (structuredOutput: boolean): Capabilities => ({
@@ -41,7 +41,7 @@ describe("generateStructured — native path", () => {
   test("tolerates a fenced JSON reply", async () => {
     const provider = new TestProvider({
       capabilities: caps(true),
-      responses: ["```json\n{\"title\":\"X\",\"minutes\":1}\n```"],
+      responses: ['```json\n{"title":"X","minutes":1}\n```'],
     });
     const recipe = await generateStructured(provider, req, Recipe, { retry: false });
     expect(recipe.title).toBe("X");
@@ -61,7 +61,7 @@ describe("generateStructured — prompt-guided fallback (structuredOutput=false)
     const provider = new TestProvider({
       capabilities: caps(false),
       // prose + fence — both tolerated (malformed JSON like trailing commas is NOT)
-      responses: ["Sure! Here you go:\n```json\n{\n  \"title\": \"Carbonara\",\n  \"minutes\": 20\n}\n```"],
+      responses: ['Sure! Here you go:\n```json\n{\n  "title": "Carbonara",\n  "minutes": 20\n}\n```'],
     });
     const recipe = await generateStructured(provider, req, Recipe, { retry: false });
     expect(recipe).toEqual({ title: "Carbonara", minutes: 20 });
@@ -85,7 +85,10 @@ describe("generateStructured — prompt-guided fallback (structuredOutput=false)
     expect(recipe.title).toBe("Soup");
     expect(provider.requests()).toHaveLength(2); // re-asked once
     // The retry turn carries a follow-up nudge.
-    const lastUser = provider.requests()[1]!.messages.filter((m) => m.role === "user").at(-1)!;
+    const lastUser = provider
+      .requests()[1]!
+      .messages.filter((m) => m.role === "user")
+      .at(-1)!;
     expect(lastUser.content.map((p) => p.text).join("")).toMatch(/valid JSON/i);
   });
 
@@ -94,9 +97,7 @@ describe("generateStructured — prompt-guided fallback (structuredOutput=false)
       capabilities: caps(false),
       responses: ["nope", "still no", "nada"],
     });
-    await expect(generateStructured(provider, req, Recipe, { attempts: 3, retry: false })).rejects.toThrow(
-      /no valid JSON after 3 attempt/,
-    );
+    await expect(generateStructured(provider, req, Recipe, { attempts: 3, retry: false })).rejects.toThrow(/no valid JSON after 3 attempt/);
     expect(provider.requests()).toHaveLength(3);
   });
 

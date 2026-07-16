@@ -17,8 +17,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { runDuration, runStatus, Store } from "@galdor/core/store";
-import { spanDuration } from "@galdor/core/store";
+import { runDuration, runStatus, Store, spanDuration } from "@galdor/core/store";
 import { parseYAML } from "./yaml.ts";
 
 const VERSION = "0.0.0";
@@ -67,7 +66,7 @@ function parseArgs(argv: string[]): { flags: Map<string, string>; pos: string[] 
   return { flags, pos };
 }
 
-const nanosToMs = (n: bigint): number => Number(n / 1_000_000n);
+const _nanosToMs = (n: bigint): number => Number(n / 1_000_000n);
 
 function fail(message: string, code: number): never {
   console.error(`galdor: ${message}`);
@@ -95,7 +94,7 @@ function parseDurationMs(raw: string): number | null {
   const unitMs: Record<string, number> = {
     ns: 1e-6,
     us: 1e-3,
-    "µs": 1e-3,
+    µs: 1e-3,
     ms: 1,
     s: 1000,
     m: 60_000,
@@ -231,8 +230,7 @@ async function main(): Promise<void> {
   }
 }
 
-const DOCTOR_HELP =
-  "galdor doctor — check your environment for common setup problems.\n\nUsage:\n  galdor doctor";
+const DOCTOR_HELP = "galdor doctor — check your environment for common setup problems.\n\nUsage:\n  galdor doctor";
 
 const STATUS_OK = "✓";
 const STATUS_WARN = "⚠";
@@ -392,9 +390,7 @@ async function ui(pos: string[], flags: Map<string, string>): Promise<void> {
   // The dashboard serves trace contents with no authentication; warn loudly
   // when bound to anything other than loopback.
   if (hostname !== "127.0.0.1" && hostname !== "localhost" && hostname !== "::1") {
-    console.error(
-      `galdor: warning — binding the dashboard to ${hostname} exposes unauthenticated trace data on the network`,
-    );
+    console.error(`galdor: warning — binding the dashboard to ${hostname} exposes unauthenticated trace data on the network`);
   }
   // Import lazily so `galdor version` etc. don't pull the server in.
   const { startDashboard } = await import("@galdor/dashboard");
@@ -478,14 +474,7 @@ function scryList(flags: Map<string, string>): void {
     console.log("(no runs recorded)");
     return;
   }
-  console.log(
-    "RUN ID".padEnd(32),
-    "STATUS".padEnd(8),
-    "DURATION".padStart(10),
-    "SPANS".padStart(6),
-    "ERRORS".padStart(6),
-    "STARTED",
-  );
+  console.log("RUN ID".padEnd(32), "STATUS".padEnd(8), "DURATION".padStart(10), "SPANS".padStart(6), "ERRORS".padStart(6), "STARTED");
   for (const r of runs) {
     console.log(
       (r.runId || "(no id)").slice(0, 32).padEnd(32),
@@ -526,8 +515,7 @@ function renderSpanTree(runId: string, spans: ReturnType<Store["spansForRun"]>):
       roots.push(s.spanId);
     }
   }
-  const byStart = (a: string, b: string) =>
-    byId.get(a)!.startTimeUnixNano < byId.get(b)!.startTimeUnixNano ? -1 : 1;
+  const byStart = (a: string, b: string) => (byId.get(a)!.startTimeUnixNano < byId.get(b)!.startTimeUnixNano ? -1 : 1);
   for (const ids of children.values()) ids.sort(byStart);
   roots.sort(byStart);
 
@@ -539,9 +527,13 @@ function renderSpanTree(runId: string, spans: ReturnType<Store["spansForRun"]>):
     const status = s.statusCode === "unset" ? "·" : s.statusCode;
     console.log(`${prefix}${connector}${s.name}  ${formatDuration(spanDuration(s))}  ${status}${spanExtras(s)}`);
     const kids = children.get(id) ?? [];
-    kids.forEach((k, i) => walk(k, childPrefix, i === kids.length - 1));
+    kids.forEach((k, i) => {
+      walk(k, childPrefix, i === kids.length - 1);
+    });
   };
-  roots.forEach((root, i) => walk(root, "", i === roots.length - 1));
+  roots.forEach((root, i) => {
+    walk(root, "", i === roots.length - 1);
+  });
 }
 
 /** Compact " (k=v …)" suffix of the most useful span attributes. */
@@ -870,9 +862,7 @@ async function weaveCheck(spec: import("@galdor/core/graph").GraphSpec, runId: s
       `run ${runId} — topology OK: ${nodes.length} node(s), ${spec.edges.length} static + ${spec.conditional.length} conditional edge(s)`,
     );
     if (orphans.length > 0) {
-      console.log(
-        `  note: node(s) with no inbound edge (unreachable unless a router targets them dynamically): ${orphans.join(", ")}`,
-      );
+      console.log(`  note: node(s) with no inbound edge (unreachable unless a router targets them dynamically): ${orphans.join(", ")}`);
     }
     return;
   }
@@ -1013,9 +1003,7 @@ function resolveBlockApiKey(block: Record<string, unknown>): string | undefined 
 }
 
 /** Construct a provider for an AgentBlock (anthropic or openai only). */
-async function resolveBlockProvider(
-  block: Record<string, unknown>,
-): Promise<import("@galdor/core/provider").Provider> {
+async function resolveBlockProvider(block: Record<string, unknown>): Promise<import("@galdor/core/provider").Provider> {
   const name = yStr(block.provider);
   if (!name) throw new Error("agent: provider is required");
   if (!yStr(block.model)) throw new Error("agent: model is required");
@@ -1054,9 +1042,7 @@ async function effectiveSystemBlock(block: Record<string, unknown>): Promise<str
 }
 
 /** Build the tool registry for an AgentBlock: guarded builtins + adopted MCP tools. */
-async function resolveToolsBlock(
-  toolsRaw: unknown,
-): Promise<{ registry?: import("@galdor/core/tool").Registry; cleanup: () => void }> {
+async function resolveToolsBlock(toolsRaw: unknown): Promise<{ registry?: import("@galdor/core/tool").Registry; cleanup: () => void }> {
   const tb = yObj(toolsRaw);
   const closers: Array<() => void> = [];
   const cleanup = (): void => {
@@ -1166,7 +1152,7 @@ async function readCommandInput(inputArgs: string[]): Promise<string> {
  * comes from the positional args or piped stdin. Setup errors exit 2; a run
  * error exits 1.
  */
-async function castConfig(configPath: string, pos: string[], flags: Map<string, string>): Promise<void> {
+async function castConfig(configPath: string, pos: string[], _flags: Map<string, string>): Promise<void> {
   let input: string;
   try {
     input = await readCommandInput(pos);
@@ -1299,12 +1285,7 @@ async function council(pos: string[], flags: Map<string, string>): Promise<void>
  * Run a council from the YAML `version: 1` schema: `mode` (supervisor, default,
  * or swarm) plus `workers`, each a named agent block. Setup errors exit 2.
  */
-async function councilYAML(
-  text: string,
-  configPath: string,
-  pos: string[],
-  _flags: Map<string, string>,
-): Promise<void> {
+async function councilYAML(text: string, configPath: string, pos: string[], _flags: Map<string, string>): Promise<void> {
   let cfg: Record<string, unknown>;
   try {
     const parsed = parseYAML(text);
@@ -1405,10 +1386,7 @@ async function councilYAML(
       }
       const start = yStr(cfg.start) ?? agents[0]!.name;
       const maxHops = yNum(cfg.max_hops);
-      const answer = await runSwarm(
-        { agents, start, ...(maxHops !== undefined ? { maxHops } : {}) },
-        input,
-      );
+      const answer = await runSwarm({ agents, start, ...(maxHops !== undefined ? { maxHops } : {}) }, input);
       console.log(answer);
       return;
     }
@@ -1699,8 +1677,7 @@ async function trial(flags: Map<string, string>): Promise<void> {
 
   // Subject: drive the ReAct agent once per case and return its final text,
   // threading the eval runner's per-case cancellation signal through.
-  const subject = (input: string, signal?: AbortSignal): Promise<string> =>
-    runAgent({ provider, model }, input, signal ? { signal } : {});
+  const subject = (input: string, signal?: AbortSignal): Promise<string> => runAgent({ provider, model }, input, signal ? { signal } : {});
 
   let report: import("@galdor/core/eval").Report;
   try {
@@ -1967,10 +1944,7 @@ function hostKey(host: string): string {
  * server: file_read needs base_dir; http_get needs an allowlist or
  * allow-any-host. Throws (caller maps to exit 64) on a misconfiguration.
  */
-async function buildBuiltinTool(
-  name: string,
-  opts: BuiltinToolOptions,
-): Promise<import("@galdor/core/tool").AnyTool> {
+async function buildBuiltinTool(name: string, opts: BuiltinToolOptions): Promise<import("@galdor/core/tool").AnyTool> {
   const { z } = await import("zod");
   const { defineTool } = await import("@galdor/core/tool");
   const MAX_BYTES = 1 << 20; // 1 MiB
@@ -1987,8 +1961,7 @@ async function buildBuiltinTool(
         }),
         handler: ({ operation, value, tz }) => {
           const zone = tz && tz !== "" ? tz : "UTC";
-          const fmt = (d: Date): string =>
-            zone === "UTC" ? d.toISOString() : d.toLocaleString("sv-SE", { timeZone: zone });
+          const fmt = (d: Date): string => (zone === "UTC" ? d.toISOString() : d.toLocaleString("sv-SE", { timeZone: zone }));
           switch ((operation ?? "now").toLowerCase().trim()) {
             case "":
             case "now": {
@@ -2157,7 +2130,10 @@ async function buildServeRegistry(
   let wantNames: string[];
   if (toolsCSV && toolsCSV.trim() !== "") {
     wantNames = [];
-    for (const n of toolsCSV.split(",").map((s) => s.trim()).filter((s) => s !== "")) {
+    for (const n of toolsCSV
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s !== "")) {
       if (!availableNames.has(n)) {
         fail(
           `mcp serve: tool ${JSON.stringify(n)} is not available — configure it (--base-dir for file_read, --allow-host/--allow-any-host for http_get) or remove it from --tools`,
@@ -2192,9 +2168,7 @@ function parseServeFlags(args: string[]): {
   allowHTTP: boolean;
   help: boolean;
 } {
-  const out = { allowHosts: [] as string[], allowAnyHost: false, allowHTTP: false, help: false } as ReturnType<
-    typeof parseServeFlags
-  >;
+  const out = { allowHosts: [] as string[], allowAnyHost: false, allowHTTP: false, help: false } as ReturnType<typeof parseServeFlags>;
   const valueOf = (a: string, i: number): [string, number] => {
     const eq = a.indexOf("=");
     if (eq !== -1) return [a.slice(eq + 1), i];
@@ -2353,7 +2327,8 @@ function parseClientArgs(args: string[]): { front: string[]; command: string[]; 
     const a = pre[i]!;
     if (a === "--json") json = true;
     else if (a === "-h" || a === "--help" || a === "help") help = true;
-    else if (a === "--timeout") i++; // consume the value; the client's own default timeout applies
+    else if (a === "--timeout")
+      i++; // consume the value; the client's own default timeout applies
     else if (a.startsWith("--timeout=")) {
       /* self-contained */
     } else front.push(a);

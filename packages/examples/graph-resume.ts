@@ -17,13 +17,7 @@
  * `MemoryCheckpointer` that holds the snapshot the runtime saved on its way in.
  */
 
-import {
-  Graph,
-  InterruptedError,
-  MemoryCheckpointer,
-  START,
-  END,
-} from "@galdor/core/graph";
+import { END, Graph, InterruptedError, MemoryCheckpointer, START } from "@galdor/core/graph";
 
 interface OrderState {
   item: string;

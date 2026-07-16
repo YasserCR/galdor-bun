@@ -52,16 +52,12 @@ describe("render", () => {
   test("pipelines flow a value through built-in functions", () => {
     expect(render({ name: "t", version: "v1", template: "{{.name | upper}}" }, { name: "ada" })).toBe("ADA");
     expect(render({ name: "t", version: "v1", template: "{{.s | trim | lower}}" }, { s: "  HI  " })).toBe("hi");
-    expect(render({ name: "t", version: "v1", template: "{{.x | default \"n/a\"}}" }, { x: "" })).toBe("n/a");
+    expect(render({ name: "t", version: "v1", template: '{{.x | default "n/a"}}' }, { x: "" })).toBe("n/a");
     expect(render({ name: "t", version: "v1", template: "{{.items | len}}" }, { items: [1, 2, 3] })).toBe("3");
   });
 
   test("custom pipeline functions can be supplied", () => {
-    const out = render(
-      { name: "t", version: "v1", template: "{{.n | double}}" },
-      { n: 21 },
-      { double: (v) => Number(v) * 2 },
-    );
+    const out = render({ name: "t", version: "v1", template: "{{.n | double}}" }, { n: 21 }, { double: (v) => Number(v) * 2 });
     expect(out).toBe("42");
   });
 
@@ -93,10 +89,7 @@ describe("newBook (in-memory)", () => {
   });
 
   test("a later spell replaces an earlier one with the same key", () => {
-    const b = newBook(
-      { name: "x", version: "v1", template: "old" },
-      { name: "x", version: "v1", template: "new" },
-    );
+    const b = newBook({ name: "x", version: "v1", template: "old" }, { name: "x", version: "v1", template: "new" });
     expect(b.get("x", "v1").template).toBe("new");
   });
 
@@ -144,11 +137,7 @@ describe("openBook (file-backed)", () => {
 
     const all = b.list();
     expect(all).toHaveLength(3);
-    expect(all.map((s) => `${s.name}@${s.version}`)).toEqual([
-      "summarize@2024-06-01",
-      "summarize@v1",
-      "translate@v1",
-    ]);
+    expect(all.map((s) => `${s.name}@${s.version}`)).toEqual(["summarize@2024-06-01", "summarize@v1", "translate@v1"]);
 
     // A template loaded from disk renders identically to an in-memory one.
     expect(render(b.get("translate", "v1"), { Lang: "fr" })).toBe("Translate to fr");

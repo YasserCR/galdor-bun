@@ -9,7 +9,7 @@
  * the named peer).
  */
 
-import { END, Graph, type NodeFunc, type Router, START, type Runnable } from "../graph/index.ts";
+import { END, Graph, type NodeFunc, type Router, type Runnable, START } from "../graph/index.ts";
 import type { Provider, Request } from "../provider/index.ts";
 import {
   type JSONValue,
@@ -328,16 +328,17 @@ function handoffSchema(): JSONValue {
 }
 
 function buildSwarmSystemPrompt(a: SwarmAgent, byName: Map<string, SwarmAgent>): string {
-  let body = a.systemPrompt && a.systemPrompt !== ""
-    ? a.systemPrompt
-    : `You are agent ${a.name} — ${a.description}.\nCollaborate with the other agents in the swarm. Use the available tools when helpful.`;
+  let body =
+    a.systemPrompt && a.systemPrompt !== ""
+      ? a.systemPrompt
+      : `You are agent ${a.name} — ${a.description}.\nCollaborate with the other agents in the swarm. Use the available tools when helpful.`;
   const handoffs = a.handoffs ?? [];
   if (handoffs.length === 0) return body;
   body += "\n\nYou may hand off to:";
   for (const target of handoffs) {
     const peer = byName.get(target);
-    body += "\n  - " + target;
-    if (peer && peer.description !== "") body += ": " + peer.description;
+    body += `\n  - ${target}`;
+    if (peer && peer.description !== "") body += `: ${peer.description}`;
   }
   body +=
     "\n\nTo hand off, call the corresponding handoff_to_<name> tool. Once you hand off you cannot speak again until you are handed back to.";
@@ -424,7 +425,7 @@ function acknowledgeHandoff(calls: ToolCall[], target: string, task: string): Me
     let body: string;
     if (c.name === handoffToolName(target)) {
       body = `Control handed off to ${target}.`;
-      if (task !== "") body += " Task: " + task;
+      if (task !== "") body += ` Task: ${task}`;
     } else {
       // Sibling tool calls in the same turn as a handoff are dropped — the
       // receiving agent decides what to do next. We still acknowledge them so

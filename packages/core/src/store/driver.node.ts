@@ -20,7 +20,7 @@
  */
 
 import { createRequire } from "node:module";
-import type { SqlParam, SqliteDriver, SqliteStatement } from "./driver.ts";
+import type { SqliteDriver, SqliteStatement, SqlParam } from "./driver.ts";
 
 const require = createRequire(import.meta.url);
 

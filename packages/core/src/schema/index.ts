@@ -20,13 +20,7 @@
  * Used for tool arguments and JSON Schema payloads, which are stored in
  * already-parsed form so consumers never need to deserialize them again.
  */
-export type JSONValue =
-  | string
-  | number
-  | boolean
-  | null
-  | JSONValue[]
-  | { [key: string]: JSONValue };
+export type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue };
 
 // ── Roles ────────────────────────────────────────────────────────────────────
 

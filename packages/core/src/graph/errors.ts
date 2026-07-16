@@ -21,10 +21,7 @@ export class CompileError extends GraphError {
   readonly problems: string[];
   /** @param problems - one human-readable message per detected problem. */
   constructor(problems: string[]) {
-    const body =
-      problems.length === 1
-        ? `graph: compile error: ${problems[0]}`
-        : `graph: compile error:\n  - ${problems.join("\n  - ")}`;
+    const body = problems.length === 1 ? `graph: compile error: ${problems[0]}` : `graph: compile error:\n  - ${problems.join("\n  - ")}`;
     super(body);
     this.problems = problems;
   }

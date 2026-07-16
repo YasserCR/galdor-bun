@@ -1,15 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Client } from "./client.ts";
 import { type Handler, handlerFunc, newServer } from "./server.ts";
-import {
-  AGENT_CARD_PATH,
-  type AgentCard,
-  agentText,
-  appendMessage,
-  ERR_PARSE_ERROR,
-  messageText,
-  type Task,
-} from "./types.ts";
+import { AGENT_CARD_PATH, type AgentCard, agentText, appendMessage, ERR_PARSE_ERROR, messageText, type Task } from "./types.ts";
 
 let listening: ReturnType<typeof Bun.serve> | undefined;
 
@@ -119,10 +111,7 @@ describe("a2a", () => {
     const first = await client.sendTask({ role: "user", parts: [{ type: "text", text: "hi" }] });
     expect(first.status.state).toBe("input-required");
     // Continue the same task by reusing its id (via the taskId option).
-    const second = await client.sendTask(
-      { role: "user", parts: [{ type: "text", text: "Ada" }] },
-      { taskId: first.id },
-    );
+    const second = await client.sendTask({ role: "user", parts: [{ type: "text", text: "Ada" }] }, { taskId: first.id });
     expect(second.status.state).toBe("completed");
   });
 
@@ -163,9 +152,7 @@ describe("a2a", () => {
     const client = start(echo);
     // A text part larger than the 4 MiB request cap.
     const big = "y".repeat((4 << 20) + 1024);
-    await expect(
-      client.sendTask({ role: "user", parts: [{ type: "text", text: big }] }),
-    ).rejects.toThrow();
+    await expect(client.sendTask({ role: "user", parts: [{ type: "text", text: big }] })).rejects.toThrow();
   });
 });
 
@@ -185,8 +172,7 @@ describe("a2a protections", () => {
   test("client refuses a cross-host redirect (SSRF guard)", async () => {
     server = Bun.serve({
       port: 0,
-      fetch: () =>
-        new Response(null, { status: 302, headers: { Location: "http://example.com/evil" } }),
+      fetch: () => new Response(null, { status: 302, headers: { Location: "http://example.com/evil" } }),
     });
     const client = new Client(`http://localhost:${server.port}`);
     await expect(client.fetchAgentCard()).rejects.toThrow(/cross-host/);

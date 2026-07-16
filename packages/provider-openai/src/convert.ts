@@ -11,17 +11,17 @@
 
 import { InvalidRequestError, type Request, type Response } from "@galdor/core/provider";
 import {
-  ContentType,
   type ContentPart,
+  ContentType,
   type ImageContent,
   type JSONValue,
   type Message,
   messageText,
   Role,
   type StopReason,
+  type ToolCall,
   textPart,
   thinkingPart,
-  type ToolCall,
 } from "@galdor/core/schema";
 
 /** Build a typed invalid-request error for a request that cannot be lowered to the wire. */

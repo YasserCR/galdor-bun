@@ -108,13 +108,7 @@ export interface TaskMessage {
  * and signals the agent needs more input (the task can be continued with
  * another tasks/send); `completed` / `failed` / `canceled` are terminal.
  */
-export type TaskState =
-  | "submitted"
-  | "working"
-  | "input-required"
-  | "completed"
-  | "failed"
-  | "canceled";
+export type TaskState = "submitted" | "working" | "input-required" | "completed" | "failed" | "canceled";
 
 /** TaskStatus is the status block of a Task. */
 export interface TaskStatus {

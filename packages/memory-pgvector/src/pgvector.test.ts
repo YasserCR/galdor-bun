@@ -5,7 +5,7 @@
  * cosine-rank with a JSONB filter, and delete.
  */
 import { describe, expect, test } from "bun:test";
-import { formatVector, isSafeIdent, openPgVector, parseVector, PgVectorStore } from "./index.ts";
+import { formatVector, isSafeIdent, openPgVector, PgVectorStore, parseVector } from "./index.ts";
 
 describe("vector literal", () => {
   test("formatVector", () => {
@@ -81,7 +81,10 @@ function fakePg() {
   const client = {
     async query<T>(text: string, params: unknown[] = []): Promise<{ rows: T[] }> {
       const sql = text.trim();
-      if (sql.startsWith("CREATE") || sql.startsWith("DELETE FROM") === false && sql.startsWith("INSERT") === false && sql.startsWith("SELECT") === false) {
+      if (
+        sql.startsWith("CREATE") ||
+        (sql.startsWith("DELETE FROM") === false && sql.startsWith("INSERT") === false && sql.startsWith("SELECT") === false)
+      ) {
         // CREATE EXTENSION / TABLE / INDEX — no-op
         if (sql.startsWith("CREATE")) return { rows: [] };
       }

@@ -13,32 +13,10 @@
  * @module
  */
 
-import {
-  type Context,
-  ROOT_CONTEXT,
-  type Span,
-  SpanStatusCode,
-  trace,
-  type Tracer,
-} from "@opentelemetry/api";
+import { type Context, ROOT_CONTEXT, type Span, SpanStatusCode, type Tracer, trace } from "@opentelemetry/api";
+import { type Capabilities, type Event, EventType, type Provider, type Request, type Response } from "../provider/index.ts";
 import type { RunContext } from "../runtime/context.ts";
-import {
-  type Capabilities,
-  type Event,
-  EventType,
-  type Provider,
-  type Request,
-  type Response,
-} from "../provider/index.ts";
-import {
-  ContentType,
-  type Message,
-  Role,
-  type StopReason,
-  textPart,
-  thinkingPart,
-  type Usage,
-} from "../schema/index.ts";
+import { ContentType, type Message, Role, type StopReason, textPart, thinkingPart, type Usage } from "../schema/index.ts";
 import { type AnyTool, Registry } from "../tool/index.ts";
 import {
   AttrGaldorProvider,
@@ -48,12 +26,12 @@ import {
   AttrGenAICompletion,
   AttrGenAIPrompt,
   AttrGenAIReasoning,
+  AttrGenAIRequestModel,
   AttrGenAIRequestToolChoice,
   AttrGenAIRequestTools,
   AttrGenAIResponseFinish,
   AttrGenAIResponseModel,
   AttrGenAISystem,
-  AttrGenAIRequestModel,
   AttrGenAIToolInputSize,
   AttrGenAIToolName,
   AttrGenAIToolOutputSize,
@@ -162,11 +140,7 @@ function encodeMessage(m: Message): string {
  * otherwise we synthesize one from the concatenated text deltas followed by any
  * reasoning parts pulled off the terminal event.
  */
-function assembleStreamMessage(
-  finalMessage: Message | undefined,
-  collectedText: string,
-  reasoningParts: string[],
-): Message {
+function assembleStreamMessage(finalMessage: Message | undefined, collectedText: string, reasoningParts: string[]): Message {
   if (finalMessage !== undefined) return finalMessage;
   const content: Message["content"] = [];
   if (collectedText !== "") content.push(textPart(collectedText));

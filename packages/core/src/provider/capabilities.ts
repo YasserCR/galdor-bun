@@ -35,26 +35,18 @@ import type { Capabilities, Request } from "./index.ts";
  */
 export function validateRequest(caps: Capabilities, req: Request): UnsupportedError | null {
   if (req.tools !== undefined && req.tools.length > 0 && !caps.toolCalling) {
-    return unsupported(
-      `provider does not support tool calling but request.tools has ${req.tools.length} entries`,
-    );
+    return unsupported(`provider does not support tool calling but request.tools has ${req.tools.length} entries`);
   }
   if (req.responseFormat !== undefined && !caps.structuredOutput) {
-    return unsupported(
-      "provider does not support structured outputs but request.responseFormat is set",
-    );
+    return unsupported("provider does not support structured outputs but request.responseFormat is set");
   }
   if (hasImageInput(req.messages) && !caps.visionInput) {
-    return unsupported(
-      "provider does not support vision input but request.messages contains image parts",
-    );
+    return unsupported("provider does not support vision input but request.messages contains image parts");
   }
   if (hasCacheControl(req.messages) && !caps.promptCaching) {
-    return unsupported(
-      "provider does not support prompt caching but request.messages carries cache-control hints",
-    );
+    return unsupported("provider does not support prompt caching but request.messages carries cache-control hints");
   }
-  if (req.reasoning !== undefined && req.reasoning.enabled && !caps.reasoning) {
+  if (req.reasoning?.enabled && !caps.reasoning) {
     return unsupported("provider does not support reasoning but request.reasoning is enabled");
   }
   return null;

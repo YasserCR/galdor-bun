@@ -15,14 +15,7 @@
  */
 
 import { APIError, GaldorError } from "./errors.ts";
-import {
-  type Event,
-  EventType,
-  type Provider,
-  type Request,
-  type Response,
-  type RunContext,
-} from "./index.ts";
+import type { Event, Provider, Request, Response, RunContext } from "./index.ts";
 
 /**
  * Configuration for {@link withRetry}. Every field is optional; omitted or

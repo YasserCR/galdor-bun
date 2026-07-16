@@ -14,17 +14,10 @@
  * @module
  */
 
-import { ROOT_CONTEXT, type Span, SpanStatusCode, trace, type Tracer } from "@opentelemetry/api";
+import { ROOT_CONTEXT, type Span, SpanStatusCode, type Tracer, trace } from "@opentelemetry/api";
 import type { Hooks } from "../graph/index.ts";
 import type { RunContext } from "../runtime/context.ts";
-import {
-  AttrGaldorNode,
-  AttrGaldorRunID,
-  AttrGaldorStateType,
-  AttrGaldorStep,
-  SpanGraphNode,
-  SpanGraphRun,
-} from "./attrs.ts";
+import { AttrGaldorNode, AttrGaldorRunID, AttrGaldorStateType, AttrGaldorStep, SpanGraphNode, SpanGraphRun } from "./attrs.ts";
 import { OTEL_CONTEXT_KEY, withRunId } from "./context.ts";
 
 const RUN_SPAN_KEY = "galdor.observability.runSpan";

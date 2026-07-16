@@ -8,8 +8,7 @@ import { createHandler, startDashboard } from "./index.ts";
 // the call site — so a thin cast lets the sync sites read `.status`/`.json()`
 // directly while the async sites still resolve correctly under `await`.
 type SyncHandler = (req: Request) => Response;
-const mk = (store: Store, opts?: Parameters<typeof createHandler>[1]): SyncHandler =>
-  createHandler(store, opts) as unknown as SyncHandler;
+const mk = (store: Store, opts?: Parameters<typeof createHandler>[1]): SyncHandler => createHandler(store, opts) as unknown as SyncHandler;
 
 const span = (over: Partial<Span> = {}): Span => ({
   spanId: "s",
@@ -103,9 +102,24 @@ describe("dashboard handler", () => {
   test("/api/runs/:id/graph/model enriches nodes with measured duration and status", async () => {
     const st = seededStore();
     st.insertSpans([
-      span({ spanId: "nf", traceId: "t1", runId: "run-1", parentSpanId: "root", name: "galdor.graph.node", attributes: { "galdor.node.name": "first" } }),
+      span({
+        spanId: "nf",
+        traceId: "t1",
+        runId: "run-1",
+        parentSpanId: "root",
+        name: "galdor.graph.node",
+        attributes: { "galdor.node.name": "first" },
+      }),
     ]);
-    st.setGraphSpec("run-1", JSON.stringify({ entry: "first", nodes: ["first", "second"], edges: [{ from: "first", to: "second" }], conditional: [{ from: "second", labels: { ok: "first" } }] }));
+    st.setGraphSpec(
+      "run-1",
+      JSON.stringify({
+        entry: "first",
+        nodes: ["first", "second"],
+        edges: [{ from: "first", to: "second" }],
+        conditional: [{ from: "second", labels: { ok: "first" } }],
+      }),
+    );
     const model = (await mk(st)(new Request("http://127.0.0.1/api/runs/run-1/graph/model")).json()) as {
       entry: string;
       nodes: Array<{ name: string; entry: boolean; durationMs: number | null; status: string | null }>;
@@ -225,7 +239,9 @@ describe("dashboard handler", () => {
           "gen_ai.usage.input_tokens": 250,
           "gen_ai.usage.output_tokens": 180,
           "gen_ai.response.finish_reasons": "end_turn",
-          "gen_ai.prompt": JSON.stringify([{ role: "assistant", content: [], tool_calls: [{ id: "c1", name: "search", arguments: { q: "x" } }] }]),
+          "gen_ai.prompt": JSON.stringify([
+            { role: "assistant", content: [], tool_calls: [{ id: "c1", name: "search", arguments: { q: "x" } }] },
+          ]),
         },
       }),
     ]);
@@ -235,7 +251,10 @@ describe("dashboard handler", () => {
       JSON.stringify({
         entry: "model",
         nodes: [{ name: "model", interrupt: false }, { name: "tools" }],
-        static_edges: [{ from: "__start__", to: "model" }, { from: "model", to: "tools" }],
+        static_edges: [
+          { from: "__start__", to: "model" },
+          { from: "model", to: "tools" },
+        ],
         conditional_edges: [{ from: "tools", branches: [{ label: "again", to: "model" }] }],
       }),
     );
@@ -314,9 +333,7 @@ describe("dashboard extra endpoints", () => {
 
   test("POST /api/graph/svg rejects an invalid body", async () => {
     const h = mk(seededStore());
-    const res = await h(
-      new Request("http://127.0.0.1/api/graph/svg", { method: "POST", body: "not json" }),
-    );
+    const res = await h(new Request("http://127.0.0.1/api/graph/svg", { method: "POST", body: "not json" }));
     expect(res.status).toBe(400);
   });
 

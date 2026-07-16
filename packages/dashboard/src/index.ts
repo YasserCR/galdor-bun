@@ -29,7 +29,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { isIP } from "node:net";
 import { END, type GraphSpec, START } from "@galdor/core/graph";
 import type { Message } from "@galdor/core/schema";
-import { runDuration, type RunSummary, runStatus, type Span, spanDuration, Store } from "@galdor/core/store";
+import { type RunSummary, runDuration, runStatus, type Span, Store, spanDuration } from "@galdor/core/store";
 
 /** `true` when running on the Bun runtime; `false` under Node (or any other host). */
 const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
@@ -182,7 +182,7 @@ function parseLimit(raw: string | null, fallback: number): number {
 function parseDurationMs(raw: string): number | undefined {
   const m = raw.trim().match(/^(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)$/);
   if (!m) return undefined;
-  const factor: Record<string, number> = { ns: 1e-6, us: 1e-3, "µs": 1e-3, ms: 1, s: 1000, m: 60000, h: 3600000 };
+  const factor: Record<string, number> = { ns: 1e-6, us: 1e-3, µs: 1e-3, ms: 1, s: 1000, m: 60000, h: 3600000 };
   return Number(m[1]) * factor[m[2]!]!;
 }
 
@@ -205,7 +205,7 @@ function parseInterval(raw: string | null, fallbackMs: number): number {
 }
 
 /** Parse the test-only `_max-iterations` bound; `0` (the default) means run until the client leaves. */
-function parseMaxIters(raw: string | null): number {
+function _parseMaxIters(raw: string | null): number {
   if (!raw || !/^-?\d+$/.test(raw.trim())) return 0;
   return Number.parseInt(raw, 10);
 }
@@ -281,9 +281,7 @@ export function createHandler(store: Store, opts: HandlerOptions = {}): (req: Re
     if (m) {
       const id = decodeURIComponent(m[1]!);
       const spec = graphSpec(store, id);
-      return spec
-        ? json(graphModel(spec, store.spansForRun(id)))
-        : json({ error: "no graph topology recorded for this run" }, 404);
+      return spec ? json(graphModel(spec, store.spansForRun(id))) : json({ error: "no graph topology recorded for this run" }, 404);
     }
 
     m = path.match(/^\/api\/runs\/([^/]+)\/graph\/svg$/);
@@ -303,7 +301,8 @@ export function createHandler(store: Store, opts: HandlerOptions = {}): (req: Re
 
     m = path.match(/^\/runs\/([^/]+)\/spans\/([^/]+)$/);
     if (m) {
-      const runId = decodeURIComponent(m[1]!), spanId = decodeURIComponent(m[2]!);
+      const runId = decodeURIComponent(m[1]!),
+        spanId = decodeURIComponent(m[2]!);
       const found = findSpan(store, runId, spanId);
       return html(spanDetailPage(store, runId, spanId), found ? 200 : 404);
     }
@@ -415,11 +414,7 @@ export function startDashboard(opts: DashboardOptions = {}): DashboardServer {
  * Open responses are tracked so {@link DashboardServer.stop | stop} can tear
  * down live SSE streams and let the listener close.
  */
-function startNodeDashboard(
-  handler: (req: Request) => Response | Promise<Response>,
-  hostname: string,
-  port: number,
-): DashboardServer {
+function startNodeDashboard(handler: (req: Request) => Response | Promise<Response>, hostname: string, port: number): DashboardServer {
   const active = new Set<ServerResponse>();
 
   const server = createServer((req, res) => {
@@ -616,12 +611,15 @@ function graphExplorerPage(store: Store, url: URL): string {
   // ?run=<id> selects a run directly; default to the latest run with a topology.
   let selected = url.searchParams.get("run") ?? "";
   if (selected === "" && runs.length > 0) selected = runs[0]!.runId;
-  const options = runs.length === 0
-    ? `<li class="muted">(no runs with a recorded topology yet)</li>`
-    : runs.map((r) => {
-      const mark = r.runId === selected ? " ← selected" : "";
-      return `<li><a href="/graph?run=${enc(r.runId)}">${esc(r.runId)}</a>${mark} · <a href="/runs/${enc(r.runId)}">detail</a></li>`;
-    }).join("");
+  const options =
+    runs.length === 0
+      ? `<li class="muted">(no runs with a recorded topology yet)</li>`
+      : runs
+          .map((r) => {
+            const mark = r.runId === selected ? " ← selected" : "";
+            return `<li><a href="/graph?run=${enc(r.runId)}">${esc(r.runId)}</a>${mark} · <a href="/runs/${enc(r.runId)}">detail</a></li>`;
+          })
+          .join("");
   // Server-render the selected run's topology inline (clickable per-node SVG).
   const theme = url.searchParams.get("theme") === "dark" ? "dark" : "light";
   const spec = selected ? graphSpec(store, selected) : undefined;
@@ -682,7 +680,10 @@ function normalizeSpec(v: unknown): GraphSpec | undefined {
 
   const rawEdges = Array.isArray(o.edges) ? o.edges : Array.isArray(o.static_edges) ? o.static_edges : [];
   const edges = rawEdges
-    .filter((e): e is { from: string; to: string } => !!e && typeof (e as { from?: unknown }).from === "string" && typeof (e as { to?: unknown }).to === "string")
+    .filter(
+      (e): e is { from: string; to: string } =>
+        !!e && typeof (e as { from?: unknown }).from === "string" && typeof (e as { to?: unknown }).to === "string",
+    )
     .map((e) => ({ from: e.from, to: e.to }));
 
   let conditional: GraphSpec["conditional"] = [];
@@ -724,7 +725,7 @@ function spanJSON(s: Span) {
   };
 }
 
-function spansJSON(store: Store, runId: string) {
+function _spansJSON(store: Store, runId: string) {
   return store.spansForRun(runId).map(spanJSON);
 }
 
@@ -1087,9 +1088,7 @@ details.reason pre{margin:6px 0 0; white-space:pre-wrap; font-size:12px; color:v
 
 /** Top navigation bar shared by every page. */
 function topbar(live: boolean): string {
-  const liveDot = live
-    ? `<span class="live"><span class="pulse"></span> live</span>`
-    : "";
+  const liveDot = live ? `<span class="live"><span class="pulse"></span> live</span>` : "";
   return `<div class="topbar">
   <div class="brand"><span class="mark"><a href="/">galdor</a></span><span class="tag">trace explorer</span></div>
   <span class="spacer"></span>${liveDot}
@@ -1114,12 +1113,14 @@ ${THEME_INIT}<title>${esc(title)} · galdor</title><style>${STYLE}</style></head
 function runListPage(store: Store, limit = 100): string {
   const runs = runListJSON(store, limit);
   const orphans = store.orphanSpanCount();
-  const banner = orphans > 0
-    ? `<div class="banner">⚠ ${orphans} span(s) carry no run id and won't appear below — instrument through @galdor/core/observability so every span lands in a run.</div>`
-    : "";
-  const rowsHtml = runs.length === 0
-    ? `<tr><td colspan="5" class="empty">No runs recorded yet. Run a traced graph and they'll appear here.</td></tr>`
-    : runs.map(runRow).join("");
+  const banner =
+    orphans > 0
+      ? `<div class="banner">⚠ ${orphans} span(s) carry no run id and won't appear below — instrument through @galdor/core/observability so every span lands in a run.</div>`
+      : "";
+  const rowsHtml =
+    runs.length === 0
+      ? `<tr><td colspan="5" class="empty">No runs recorded yet. Run a traced graph and they'll appear here.</td></tr>`
+      : runs.map(runRow).join("");
 
   // Live-tail: re-render the tbody as new runs arrive over SSE.
   const script = `<script>
@@ -1168,7 +1169,10 @@ function runDetailPage(store: Store, runId: string): string {
   if (spans.length === 0) {
     return shell(
       runId,
-      `${crumbs([["/", "runs"], [null, shortId(runId)]])}<div class="panel"><div class="empty">No spans recorded for <code>${esc(runId)}</code>.</div></div>`,
+      `${crumbs([
+        ["/", "runs"],
+        [null, shortId(runId)],
+      ])}<div class="panel"><div class="empty">No spans recorded for <code>${esc(runId)}</code>.</div></div>`,
     );
   }
   const ordered = orderSpans(spans);
@@ -1178,9 +1182,10 @@ function runDetailPage(store: Store, runId: string): string {
   const status = errors > 0 ? "error" : "ok";
   const spec = graphSpec(store, runId);
   const tok = tokenTotals(spans);
-  const tokStat = tok.input + tok.output > 0
-    ? `<div class="stat"><div class="k">tokens</div><div class="v">${tok.input + tok.output}<span class="subtle" style="font-size:12px"> · ${tok.input}↑ ${tok.output}↓</span></div></div>`
-    : "";
+  const tokStat =
+    tok.input + tok.output > 0
+      ? `<div class="stat"><div class="k">tokens</div><div class="v">${tok.input + tok.output}<span class="subtle" style="font-size:12px"> · ${tok.input}↑ ${tok.output}↓</span></div></div>`
+      : "";
 
   const head = `<div class="page-head">
   <div><h1>Run</h1><div class="id">${esc(runId)}</div></div>
@@ -1210,7 +1215,10 @@ function runDetailPage(store: Store, runId: string): string {
 
   return shell(
     runId,
-    `${crumbs([["/", "runs"], [null, shortId(runId)]])}${head}${timeline}${graph}${tree}`,
+    `${crumbs([
+      ["/", "runs"],
+      [null, shortId(runId)],
+    ])}${head}${timeline}${graph}${tree}`,
   );
 }
 
@@ -1491,9 +1499,7 @@ function graphSVG(runId: string, spec: GraphSpec, spans: Span[], opts: GraphSVGO
     const tip = stat ? `${n} — ${fmtDur(stat.dur)} (${stat.status})` : n;
     // Link nodes to their step in-page; standalone SVGs carry no page links.
     const linkable = !opts.standalone && !!stat;
-    const open = linkable
-      ? `<a href="/runs/${enc(runId)}/steps#step-${enc(n)}" class="${cls.join(" ")}">`
-      : `<g class="${cls.join(" ")}">`;
+    const open = linkable ? `<a href="/runs/${enc(runId)}/steps#step-${enc(n)}" class="${cls.join(" ")}">` : `<g class="${cls.join(" ")}">`;
     const close = linkable ? "</a>" : "</g>";
     const labelY = sub ? p.cy - 2 : p.cy + 4;
     nodeSvg += `${open}
@@ -1512,9 +1518,34 @@ ${close}`;
 
 /** Embedded stylesheet for a standalone graph SVG (concrete colours, no CSS variables). */
 function graphStyleBlock(theme: "dark" | "light"): string {
-  const c = theme === "light"
-    ? { edge: "#80868b", cond: "#5f6368", nodeFill: "#ffffff", nodeStroke: "#9aa0a6", termFill: "#f1f3f4", entryStroke: "#0b57d0", entryFill: "#e8f0fe", err: "#c5221f", label: "#1f1f1f", sub: "#5f6368", elabel: "#6f7378" }
-    : { edge: "#5b636f", cond: "#9aa0a6", nodeFill: "#2d2f31", nodeStroke: "#454a52", termFill: "#28292b", entryStroke: "#8ab4f8", entryFill: "rgba(138,180,248,.14)", err: "#f28b82", label: "#e3e3e3", sub: "#9aa0a6", elabel: "#9aa0a6" };
+  const c =
+    theme === "light"
+      ? {
+          edge: "#80868b",
+          cond: "#5f6368",
+          nodeFill: "#ffffff",
+          nodeStroke: "#9aa0a6",
+          termFill: "#f1f3f4",
+          entryStroke: "#0b57d0",
+          entryFill: "#e8f0fe",
+          err: "#c5221f",
+          label: "#1f1f1f",
+          sub: "#5f6368",
+          elabel: "#6f7378",
+        }
+      : {
+          edge: "#5b636f",
+          cond: "#9aa0a6",
+          nodeFill: "#2d2f31",
+          nodeStroke: "#454a52",
+          termFill: "#28292b",
+          entryStroke: "#8ab4f8",
+          entryFill: "rgba(138,180,248,.14)",
+          err: "#f28b82",
+          label: "#e3e3e3",
+          sub: "#9aa0a6",
+          elabel: "#9aa0a6",
+        };
   return `<style>
 .graph{font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;}
 .graph .edge{fill:none;stroke:${c.edge};stroke-width:1.7;}
@@ -1533,22 +1564,25 @@ function graphStyleBlock(theme: "dark" | "light"): string {
 
 /** Textual node/edge listing beneath the graph SVG. */
 function topologyLists(spec: GraphSpec): string {
-  const nodes = spec.nodes.length === 0
-    ? `<li class="muted">(none)</li>`
-    : spec.nodes
-        .map((n) => {
-          const tags = [
-            n.name === spec.entry ? ` <span class="subtle">(entry)</span>` : "",
-            n.interrupt ? ` <span class="subtle">(interrupt)</span>` : "",
-          ].join("");
-          return `<li>${esc(n.name)}${tags}</li>`;
-        })
-        .join("");
+  const nodes =
+    spec.nodes.length === 0
+      ? `<li class="muted">(none)</li>`
+      : spec.nodes
+          .map((n) => {
+            const tags = [
+              n.name === spec.entry ? ` <span class="subtle">(entry)</span>` : "",
+              n.interrupt ? ` <span class="subtle">(interrupt)</span>` : "",
+            ].join("");
+            return `<li>${esc(n.name)}${tags}</li>`;
+          })
+          .join("");
   const staticEdges = spec.edges.map((e) => `<li>${esc(nodeLabel(e.from))} → ${esc(nodeLabel(e.to))}</li>`).join("");
   const condEdges = spec.conditional
     .map((c) => {
       if (!c.labels) return `<li>${esc(nodeLabel(c.from))} → <span class="subtle">(router)</span></li>`;
-      const labels = Object.entries(c.labels).map(([l, to]) => `${esc(l)}:${esc(nodeLabel(to))}`).join(", ");
+      const labels = Object.entries(c.labels)
+        .map(([l, to]) => `${esc(l)}:${esc(nodeLabel(to))}`)
+        .join(", ");
       return `<li>${esc(nodeLabel(c.from))} → <span class="subtle">{${labels}}</span></li>`;
     })
     .join("");
@@ -1566,7 +1600,11 @@ function spanDetailPage(store: Store, runId: string, spanId: string): string {
   if (!span) {
     return shell(
       "span",
-      `${crumbs([["/", "runs"], [`/runs/${enc(runId)}`, shortId(runId)], [null, "span"]])}<div class="panel"><div class="empty">Span not found.</div></div>`,
+      `${crumbs([
+        ["/", "runs"],
+        [`/runs/${enc(runId)}`, shortId(runId)],
+        [null, "span"],
+      ])}<div class="panel"><div class="empty">Span not found.</div></div>`,
     );
   }
   const dur = spanDuration(span);
@@ -1598,7 +1636,11 @@ function spanDetailPage(store: Store, runId: string, spanId: string): string {
 
   return shell(
     span.name,
-    `${crumbs([["/", "runs"], [`/runs/${enc(runId)}`, shortId(runId)], [null, "span"]])}${head}
+    `${crumbs([
+      ["/", "runs"],
+      [`/runs/${enc(runId)}`, shortId(runId)],
+      [null, "span"],
+    ])}${head}
 <div class="panel"><div class="panel-body">${meta}</div></div>${modelPanel}${messages}${toolPanel}${attrs}${events}`,
   );
 }
@@ -1672,9 +1714,7 @@ function messagesPanel(span: Span): string {
   const reasoning = parseReasoning(attrStr(span.attributes, A.reasoning));
   if (prompt.length === 0 && completion.length === 0 && reasoning.length === 0) return "";
 
-  const left = prompt.length
-    ? prompt.map(renderMessage).join("")
-    : `<div class="muted">(no prompt captured)</div>`;
+  const left = prompt.length ? prompt.map(renderMessage).join("") : `<div class="muted">(no prompt captured)</div>`;
   let right = completion.length ? completion.map(renderMessage).join("") : "";
   if (reasoning.length) {
     right += `<details class="reason" open><summary>reasoning (${reasoning.length})</summary>${reasoning.map((r) => `<pre>${esc(r)}</pre>`).join("")}</details>`;
@@ -1694,7 +1734,16 @@ function parseReasoning(raw: string | undefined): string[] {
   if (!raw) return [];
   try {
     const v = JSON.parse(raw);
-    return Array.isArray(v) ? v.map(String) : [String(v)];
+    // Reasoning is stored as an array of thinking parts ({ type, text }) by
+    // encodeThinking; pull the text out instead of String()-ing the object
+    // (which rendered as "[object Object]").
+    const toText = (x: unknown): string =>
+      typeof x === "string"
+        ? x
+        : x && typeof x === "object" && "text" in x
+          ? String((x as { text?: unknown }).text ?? "")
+          : JSON.stringify(x);
+    return Array.isArray(v) ? v.map(toText) : [toText(v)];
   } catch {
     return [raw];
   }
@@ -1719,7 +1768,9 @@ function toolIOPanel(span: Span): string {
 /** Full attribute table (content attributes are shown in their own panels). */
 function attributesPanel(span: Span): string {
   const hidden = new Set<string>([A.prompt, A.completion, A.reasoning]);
-  const entries = Object.entries(span.attributes).filter(([k]) => !hidden.has(k)).sort(([a], [b]) => a.localeCompare(b));
+  const entries = Object.entries(span.attributes)
+    .filter(([k]) => !hidden.has(k))
+    .sort(([a], [b]) => a.localeCompare(b));
   if (entries.length === 0) return "";
   const rows = entries
     .map(([k, v]) => `<tr><td class="mono">${esc(k)}</td><td class="mono">${esc(truncate(fmtVal(v), 600))}</td></tr>`)
@@ -1733,7 +1784,10 @@ function attributesPanel(span: Span): string {
 function eventsPanel(span: Span): string {
   if (span.events.length === 0) return "";
   const rows = span.events
-    .map((e) => `<tr><td class="mono">${esc(e.name)}</td><td class="muted">${esc(new Date(nanosToMs(e.timeUnixNano)).toISOString())}</td></tr>`)
+    .map(
+      (e) =>
+        `<tr><td class="mono">${esc(e.name)}</td><td class="muted">${esc(new Date(nanosToMs(e.timeUnixNano)).toISOString())}</td></tr>`,
+    )
     .join("");
   return `<div class="panel panel-scroll"><h2>events <span class="count">${span.events.length}</span></h2><table><tbody>${rows}</tbody></table></div>`;
 }
@@ -1745,7 +1799,11 @@ function stepsPage(store: Store, runId: string): string {
   if (spans.length === 0) {
     return shell(
       runId,
-      `${crumbs([["/", "runs"], [`/runs/${enc(runId)}`, shortId(runId)], [null, "steps"]])}<div class="panel"><div class="empty">No spans for this run.</div></div>`,
+      `${crumbs([
+        ["/", "runs"],
+        [`/runs/${enc(runId)}`, shortId(runId)],
+        [null, "steps"],
+      ])}<div class="panel"><div class="empty">No spans for this run.</div></div>`,
     );
   }
   const byParent = new Map<string, Span[]>();
@@ -1758,9 +1816,9 @@ function stepsPage(store: Store, runId: string): string {
     a.startTimeUnixNano < b.startTimeUnixNano ? -1 : a.startTimeUnixNano > b.startTimeUnixNano ? 1 : 0;
 
   const nodeSpans = spans.filter((s) => s.name === SPAN.node).sort(cmp);
-  const anyCaptured = spans.some((s) => s.name === SPAN.generate || s.name === SPAN.stream
-    ? attrStr(s.attributes, A.prompt) !== undefined
-    : false);
+  const anyCaptured = spans.some((s) =>
+    s.name === SPAN.generate || s.name === SPAN.stream ? attrStr(s.attributes, A.prompt) !== undefined : false,
+  );
 
   const replayHint = anyCaptured
     ? ""
@@ -1797,7 +1855,11 @@ function stepsPage(store: Store, runId: string): string {
 
   return shell(
     runId,
-    `${crumbs([["/", "runs"], [`/runs/${enc(runId)}`, shortId(runId)], [null, "steps"]])}${replayHint}${head}${cards}`,
+    `${crumbs([
+      ["/", "runs"],
+      [`/runs/${enc(runId)}`, shortId(runId)],
+      [null, "steps"],
+    ])}${replayHint}${head}${cards}`,
   );
 }
 
@@ -1820,7 +1882,8 @@ function callCard(runId: string, span: Span): string {
     if (prompt.length || completion.length || reasoning.length) {
       const left = prompt.length ? prompt.map(renderMessage).join("") : `<div class="muted">(no prompt)</div>`;
       let right = completion.map(renderMessage).join("");
-      if (reasoning.length) right += `<details class="reason"><summary>reasoning</summary>${reasoning.map((r) => `<pre>${esc(r)}</pre>`).join("")}</details>`;
+      if (reasoning.length)
+        right += `<details class="reason"><summary>reasoning</summary>${reasoning.map((r) => `<pre>${esc(r)}</pre>`).join("")}</details>`;
       if (!right) right = `<div class="muted">(no completion)</div>`;
       content = `<div class="msgs"><div class="msgcol"><h3>prompt → API</h3>${left}</div><div class="msgcol"><h3>completion ← API</h3>${right}</div></div>`;
     } else {
@@ -1849,8 +1912,6 @@ function callCard(runId: string, span: Span): string {
 
 /** Render a breadcrumb trail; a `null` href makes the segment plain text. */
 function crumbs(items: Array<[string | null, string]>): string {
-  const parts = items.map(([href, label]) =>
-    href ? `<a href="${href}">${esc(label)}</a>` : `<span>${esc(label)}</span>`,
-  );
+  const parts = items.map(([href, label]) => (href ? `<a href="${href}">${esc(label)}</a>` : `<span>${esc(label)}</span>`));
   return `<div class="crumbs">${parts.join(`<span class="sep">/</span>`)}</div>`;
 }

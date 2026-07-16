@@ -6,16 +6,7 @@
  * {@link Report}.
  */
 
-import {
-  type Aggregate,
-  type Case,
-  type CaseResult,
-  type Config,
-  EvalError,
-  Report,
-  type Score,
-  type Scorer,
-} from "./types.ts";
+import { type Aggregate, type Case, type CaseResult, type Config, EvalError, Report, type Score, type Scorer } from "./types.ts";
 
 /**
  * Executes the dataset against the Subject and resolves to a {@link Report}.
@@ -48,7 +39,7 @@ export async function run(cfg: Config, signal?: AbortSignal): Promise<Report> {
   if (!cfg.scorers || cfg.scorers.length === 0) {
     throw new EvalError("eval: Config.scorers must be non-empty");
   }
-  if (!cfg.dataset || !cfg.dataset.cases || cfg.dataset.cases.length === 0) {
+  if (!cfg.dataset?.cases || cfg.dataset.cases.length === 0) {
     throw new EvalError("eval: Dataset.cases is empty");
   }
   // Scorer names key the per-case and aggregate maps; duplicates would silently
@@ -57,9 +48,7 @@ export async function run(cfg: Config, signal?: AbortSignal): Promise<Report> {
   for (const s of cfg.scorers) {
     const name = s.name();
     if (seenNames.has(name)) {
-      throw new EvalError(
-        `eval: duplicate scorer name ${JSON.stringify(name)} (wrap one with named() to disambiguate)`,
-      );
+      throw new EvalError(`eval: duplicate scorer name ${JSON.stringify(name)} (wrap one with named() to disambiguate)`);
     }
     seenNames.add(name);
   }
@@ -116,7 +105,7 @@ async function evalOne(cfg: Config, c: Case, parentSignal?: AbortSignal): Promis
   // Honor cancellation before doing any work so a cancelled run stops promptly
   // and never falsely reports a pass.
   if (signal?.aborted) {
-    result.err = "context: " + abortMessage(signal);
+    result.err = `context: ${abortMessage(signal)}`;
     result.durationMs = performance.now() - start;
     return result;
   }
@@ -141,7 +130,7 @@ async function evalOne(cfg: Config, c: Case, parentSignal?: AbortSignal): Promis
     } catch (e) {
       // Scorer errors degrade to "fail" with the error in the explanation so
       // the report stays well-formed.
-      sc = { value: 0, pass: false, explanation: "scorer error: " + errString(e) };
+      sc = { value: 0, pass: false, explanation: `scorer error: ${errString(e)}` };
     }
     result.scores[s.name()] = sc;
     if (!sc.pass) pass = false;

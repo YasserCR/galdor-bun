@@ -10,8 +10,8 @@
  */
 
 import type { RunContext } from "../runtime/context.ts";
-import { Runnable } from "./runnable.ts";
 import { CompileError } from "./errors.ts";
+import { Runnable } from "./runnable.ts";
 
 /** Implicit entry marker; an edge START -> node names the first node. */
 export const START = "__start__";
@@ -79,8 +79,7 @@ export class Graph<S> {
   interruptBefore(...names: string[]): this {
     for (const name of names) {
       if (name === "") this.#errs.push("graph: interruptBefore: empty name");
-      else if (name === START || name === END)
-        this.#errs.push(`graph: interruptBefore: ${name} is a reserved name`);
+      else if (name === START || name === END) this.#errs.push(`graph: interruptBefore: ${name} is a reserved name`);
       else this.#interruptBefore.add(name);
     }
     return this;
@@ -95,8 +94,7 @@ export class Graph<S> {
    */
   addNode(name: string, fn: NodeFunc<S>): this {
     if (name === "") this.#errs.push("graph: addNode: name is empty");
-    else if (name === START || name === END)
-      this.#errs.push(`graph: addNode: ${name} is a reserved name`);
+    else if (name === START || name === END) this.#errs.push(`graph: addNode: ${name} is a reserved name`);
     else if (this.#nodes.has(name)) this.#errs.push(`graph: addNode: duplicate node ${name}`);
     else this.#nodes.set(name, fn);
     return this;
@@ -115,8 +113,7 @@ export class Graph<S> {
     else if (to === START) this.#errs.push("graph: addEdge: cannot have an edge INTO START");
     else if (this.#staticEdges.has(from))
       this.#errs.push(`graph: addEdge: ${from} already has static edge -> ${this.#staticEdges.get(from)}`);
-    else if (this.#conditionalEdges.has(from))
-      this.#errs.push(`graph: addEdge: ${from} already has a conditional edge`);
+    else if (this.#conditionalEdges.has(from)) this.#errs.push(`graph: addEdge: ${from} already has a conditional edge`);
     else this.#staticEdges.set(from, to);
     return this;
   }
@@ -192,8 +189,7 @@ export class Graph<S> {
     const entry = this.#staticEdges.get(START);
     const hasEntry = entry !== undefined;
     if (!hasEntry) {
-      if (this.#conditionalEdges.has(START))
-        problems.push("graph: START must have a static edge, not a conditional one");
+      if (this.#conditionalEdges.has(START)) problems.push("graph: START must have a static edge, not a conditional one");
       else problems.push("graph: missing entry — add an edge from START to a node");
     }
 
@@ -201,8 +197,7 @@ export class Graph<S> {
     for (const [from, to] of this.#staticEdges) {
       if (from === START) continue;
       if (!this.#nodes.has(from)) problems.push(`graph: edge from unknown node ${from}`);
-      if (to !== END && !this.#nodes.has(to))
-        problems.push(`graph: edge from ${from} to unknown node ${to}`);
+      if (to !== END && !this.#nodes.has(to)) problems.push(`graph: edge from ${from} to unknown node ${to}`);
     }
     for (const from of this.#conditionalEdges.keys()) {
       if (from === START) continue;
@@ -227,8 +222,7 @@ export class Graph<S> {
     }
 
     // Entry target must exist as a node (or be END).
-    if (hasEntry && entry !== END && !this.#nodes.has(entry))
-      problems.push(`graph: START -> ${entry} is not a registered node`);
+    if (hasEntry && entry !== END && !this.#nodes.has(entry)) problems.push(`graph: START -> ${entry} is not a registered node`);
 
     // Interrupt-gated nodes must reference real nodes.
     for (const name of this.#interruptBefore) {

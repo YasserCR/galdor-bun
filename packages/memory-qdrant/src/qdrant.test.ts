@@ -37,9 +37,14 @@ function fakeQdrant() {
     }
     if (path.endsWith("/points/search") && method === "POST") {
       const must = (body.filter?.must ?? []) as { key: string; match: { value: string } }[];
-      let hits = [...points.values()].filter((p) => must.every((m) => p.payload[m.key] === m.match.value));
+      const hits = [...points.values()].filter((p) => must.every((m) => p.payload[m.key] === m.match.value));
       // Score by cosine to the query vector so ordering/negatives are realistic.
-      const scored = hits.map((p) => ({ id: p.id, score: cosine(body.vector as number[], p.vector), vector: p.vector, payload: p.payload }));
+      const scored = hits.map((p) => ({
+        id: p.id,
+        score: cosine(body.vector as number[], p.vector),
+        vector: p.vector,
+        payload: p.payload,
+      }));
       scored.sort((a, b) => b.score - a.score);
       return json({ result: scored.slice(0, body.limit as number) });
     }
@@ -157,9 +162,9 @@ describe("store round-trip (fake server)", () => {
     const store = await openQdrant({ url: "http://x", dim: 2, fetch: q.fetch });
     await expect(store.add([{ id: "", documentId: "d", index: 0, text: "x", embedding: [1, 0] }])).rejects.toThrow(/id is empty/);
     await expect(store.add([{ id: "c", documentId: "d", index: 0, text: "x", embedding: [1] }])).rejects.toThrow(/1-dim/);
-    await expect(
-      store.add([{ id: "c", documentId: "d", index: 0, text: "x", embedding: [1, 0], metadata: { __x: "y" } }]),
-    ).rejects.toThrow(/reserved/);
+    await expect(store.add([{ id: "c", documentId: "d", index: 0, text: "x", embedding: [1, 0], metadata: { __x: "y" } }])).rejects.toThrow(
+      /reserved/,
+    );
     await expect(store.delete("")).rejects.toThrow(/empty documentId/);
     await expect(store.retrieve({ text: "x" })).rejects.toThrow(/embedding is required/);
   });

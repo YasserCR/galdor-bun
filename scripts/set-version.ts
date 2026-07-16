@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 /**
  * Set the version on every workspace package at once.
  *
@@ -9,8 +11,6 @@
  * Usage:  bun run version:set 0.1.0
  */
 import { $ } from "bun";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 
 const version = process.argv[2];
 if (!version || !/^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(version)) {

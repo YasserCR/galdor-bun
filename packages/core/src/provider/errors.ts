@@ -14,13 +14,7 @@
  * {@link APIError}. Used by {@link classify} to select the concrete subclass and
  * by callers that cannot rely on `instanceof`.
  */
-export type ErrorKind =
-  | "unsupported"
-  | "invalid_request"
-  | "auth"
-  | "rate_limited"
-  | "server"
-  | "context_window";
+export type ErrorKind = "unsupported" | "invalid_request" | "auth" | "rate_limited" | "server" | "context_window";
 
 /** Root of the library's error hierarchy; every error raised by galdor extends this. */
 export class GaldorError extends Error {

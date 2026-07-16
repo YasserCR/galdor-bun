@@ -14,21 +14,11 @@
  * in-flight generation.
  */
 
-import {
-  ContentType,
-  type Message,
-  Role,
-  type StopReason,
-  textPart,
-  type ToolCall,
-  type ToolDef,
-  type Usage,
-} from "../schema/index.ts";
-
 import type { RunContext } from "../runtime/context.ts";
+import { ContentType, type Message, Role, type StopReason, type ToolCall, type ToolDef, textPart, type Usage } from "../schema/index.ts";
 
-export * from "./errors.ts";
 export type { RunContext } from "../runtime/context.ts";
+export * from "./errors.ts";
 
 // ── Request ──────────────────────────────────────────────────────────────────
 
@@ -215,10 +205,7 @@ const emptyUsage = (): Usage => ({
 });
 
 const isEmptyUsage = (u: Usage): boolean =>
-  u.inputTokens === 0 &&
-  u.outputTokens === 0 &&
-  u.cacheCreationTokens === 0 &&
-  u.cacheReadTokens === 0;
+  u.inputTokens === 0 && u.outputTokens === 0 && u.cacheCreationTokens === 0 && u.cacheReadTokens === 0;
 
 interface ToolBuilder {
   id: string;
@@ -307,14 +294,14 @@ export async function collectStream(stream: AsyncIterable<Event>): Promise<Respo
 // adapters do not install or invoke them automatically.
 
 export { validateRequest } from "./capabilities.ts";
-export { validateToolCalls, ToolCallInvariantError } from "./toolcalls.ts";
-export {
-  withRetry,
-  withDefaultRetry,
-  isRetryable,
-  defaultRetryConfig,
-  type RetryConfig,
-} from "./retry.ts";
-export { stripThinkingBlocks, extractThinkingBlocks } from "./strip-thinking.ts";
-export { generateStructured, type GenerateStructuredOptions } from "./structured.ts";
 export { fetchWithHeaderTimeout } from "./http.ts";
+export {
+  defaultRetryConfig,
+  isRetryable,
+  type RetryConfig,
+  withDefaultRetry,
+  withRetry,
+} from "./retry.ts";
+export { extractThinkingBlocks, stripThinkingBlocks } from "./strip-thinking.ts";
+export { type GenerateStructuredOptions, generateStructured } from "./structured.ts";
+export { ToolCallInvariantError, validateToolCalls } from "./toolcalls.ts";

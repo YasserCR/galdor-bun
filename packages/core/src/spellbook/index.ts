@@ -25,7 +25,7 @@
  * ```
  */
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync, type Stats, statSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -184,7 +184,7 @@ function resolvePath(term: string, dot: unknown, where: (m: string) => Error): u
   let cur = dot;
   for (const key of body.split(".")) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw where(`invalid field path ${JSON.stringify(term)}`);
-    if (cur === null || cur === undefined || typeof cur !== "object" || !Object.prototype.hasOwnProperty.call(cur, key)) {
+    if (cur === null || cur === undefined || typeof cur !== "object" || !Object.hasOwn(cur, key)) {
       throw where(`missing key ${JSON.stringify(key)}`);
     }
     cur = (cur as Record<string, unknown>)[key];
@@ -260,9 +260,7 @@ function evalNodes(nodes: TplNode[], dot: unknown, funcs: Record<string, Templat
         out += String(evalExpr(n.expr, dot, funcs, where));
         break;
       case "if":
-        out += truthy(evalExpr(n.expr, dot, funcs, where))
-          ? evalNodes(n.then, dot, funcs, where)
-          : evalNodes(n.else, dot, funcs, where);
+        out += truthy(evalExpr(n.expr, dot, funcs, where)) ? evalNodes(n.then, dot, funcs, where) : evalNodes(n.else, dot, funcs, where);
         break;
       case "range": {
         const v = evalExpr(n.expr, dot, funcs, where);
@@ -376,9 +374,7 @@ function safeName(s: string): void {
     throw new Error("spellbook: name/version must not be empty");
   }
   if (s === "." || s === ".." || /[/\\\x00]/.test(s) || s.includes("..")) {
-    throw new Error(
-      `spellbook: invalid name/version ${JSON.stringify(s)} (no path separators, NUL, or '..')`,
-    );
+    throw new Error(`spellbook: invalid name/version ${JSON.stringify(s)} (no path separators, NUL, or '..')`);
   }
 }
 
@@ -405,7 +401,7 @@ function isNotExist(err: unknown): boolean {
  * ```
  */
 export function openBook(dir: string): Book {
-  let info;
+  let info: Stats;
   try {
     info = statSync(dir);
   } catch (err) {
@@ -417,7 +413,7 @@ export function openBook(dir: string): Book {
 
   function versionsOf(name: string): string[] {
     safeName(name);
-    let entries;
+    let entries: Dirent[];
     try {
       entries = readdirSync(join(dir, name), { withFileTypes: true });
     } catch (err) {
@@ -442,9 +438,7 @@ export function openBook(dir: string): Book {
         data = readFileSync(path, "utf8");
       } catch (err) {
         if (isNotExist(err)) {
-          throw new NotFoundError(
-            `spellbook: spell not found: ${JSON.stringify(name)}@${JSON.stringify(version)}`,
-          );
+          throw new NotFoundError(`spellbook: spell not found: ${JSON.stringify(name)}@${JSON.stringify(version)}`);
         }
         throw new Error(`spellbook: read ${JSON.stringify(name)}@${JSON.stringify(version)}: ${(err as Error).message}`);
       }
@@ -459,7 +453,7 @@ export function openBook(dir: string): Book {
       return book.get(name, versions[versions.length - 1]!);
     },
     list() {
-      let entries;
+      let entries: Dirent[];
       try {
         entries = readdirSync(dir, { withFileTypes: true });
       } catch (err) {

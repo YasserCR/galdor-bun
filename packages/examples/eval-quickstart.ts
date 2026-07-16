@@ -15,8 +15,8 @@
  * passes and failures along with the per-scorer aggregates.
  */
 
-import { run as runEval, exactMatch, contains, type Dataset, type Subject } from "@galdor/core/eval";
 import { run as runAgent } from "@galdor/core/agent";
+import { contains, type Dataset, exactMatch, run as runEval, type Subject } from "@galdor/core/eval";
 import { TestProvider } from "@galdor/core/testprovider";
 
 // What our stand-in "model" would answer for each question. Guayaquil is the
@@ -63,9 +63,7 @@ console.log();
 console.log("=== per case ===");
 for (const c of report.cases) {
   const verdict = c.pass ? "PASS" : "FAIL";
-  console.log(
-    `[${verdict}] ${c.case.id}: expected=${JSON.stringify(c.case.expected)} actual=${JSON.stringify(c.actual)}`,
-  );
+  console.log(`[${verdict}] ${c.case.id}: expected=${JSON.stringify(c.case.expected)} actual=${JSON.stringify(c.actual)}`);
 }
 console.log();
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 /**
  * Pack every publishable @galdor/* package into ./dist-tarballs as installable
  * npm tarballs (the same artifact `npm publish` would upload).
@@ -11,8 +13,6 @@
  *   bun scripts/pack.ts
  */
 import { $ } from "bun";
-import { mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
 
 // `cli` is a binary tool and `examples` is private — neither is a library tarball.
 const PUBLISHABLE = [
@@ -23,6 +23,7 @@ const PUBLISHABLE = [
   "provider-bedrock",
   "memory-s3vectors",
   "memory-sqlite",
+  "memory-okf",
   "memory-qdrant",
   "memory-pgvector",
   "providerset",

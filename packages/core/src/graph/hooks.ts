@@ -37,7 +37,13 @@ function recoverHook(logger: Logger | undefined, hook: string, runId: string, no
 }
 
 /** Invoke {@link Hooks.beforeRun} if present, returning its updated context or `ctx` unchanged. */
-export function runBefore<S>(hooks: Hooks<S> | undefined, ctx: RunContext, logger: Logger | undefined, runId: string, initial: S): RunContext {
+export function runBefore<S>(
+  hooks: Hooks<S> | undefined,
+  ctx: RunContext,
+  logger: Logger | undefined,
+  runId: string,
+  initial: S,
+): RunContext {
   if (!hooks?.beforeRun) return ctx;
   try {
     return hooks.beforeRun(ctx, runId, initial) ?? ctx;
@@ -48,7 +54,14 @@ export function runBefore<S>(hooks: Hooks<S> | undefined, ctx: RunContext, logge
 }
 
 /** Invoke {@link Hooks.afterRun} if present, swallowing any thrown value. */
-export function runAfter<S>(hooks: Hooks<S> | undefined, ctx: RunContext, logger: Logger | undefined, runId: string, final: S, error: unknown): void {
+export function runAfter<S>(
+  hooks: Hooks<S> | undefined,
+  ctx: RunContext,
+  logger: Logger | undefined,
+  runId: string,
+  final: S,
+  error: unknown,
+): void {
   if (!hooks?.afterRun) return;
   try {
     hooks.afterRun(ctx, runId, final, error);
@@ -58,7 +71,15 @@ export function runAfter<S>(hooks: Hooks<S> | undefined, ctx: RunContext, logger
 }
 
 /** Invoke {@link Hooks.beforeNode} if present, returning its updated context or `ctx` unchanged. */
-export function nodeBefore<S>(hooks: Hooks<S> | undefined, ctx: RunContext, logger: Logger | undefined, runId: string, node: string, step: number, state: S): RunContext {
+export function nodeBefore<S>(
+  hooks: Hooks<S> | undefined,
+  ctx: RunContext,
+  logger: Logger | undefined,
+  runId: string,
+  node: string,
+  step: number,
+  state: S,
+): RunContext {
   if (!hooks?.beforeNode) return ctx;
   try {
     return hooks.beforeNode(ctx, runId, node, step, state) ?? ctx;
@@ -69,7 +90,16 @@ export function nodeBefore<S>(hooks: Hooks<S> | undefined, ctx: RunContext, logg
 }
 
 /** Invoke {@link Hooks.afterNode} if present, swallowing any thrown value. */
-export function nodeAfter<S>(hooks: Hooks<S> | undefined, ctx: RunContext, logger: Logger | undefined, runId: string, node: string, step: number, state: S, error: unknown): void {
+export function nodeAfter<S>(
+  hooks: Hooks<S> | undefined,
+  ctx: RunContext,
+  logger: Logger | undefined,
+  runId: string,
+  node: string,
+  step: number,
+  state: S,
+  error: unknown,
+): void {
   if (!hooks?.afterNode) return;
   try {
     hooks.afterNode(ctx, runId, node, step, state, error);

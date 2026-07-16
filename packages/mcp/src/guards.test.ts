@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { PassThrough } from "node:stream";
-import { z } from "zod";
 import { defineTool, Registry } from "@galdor/core/tool";
+import { z } from "zod";
 import { Server } from "./server.ts";
 import {
   inMemoryTransportPair,

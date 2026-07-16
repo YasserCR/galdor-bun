@@ -12,21 +12,15 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 
 import { NodeError } from "../graph/index.ts";
-import {
-  type Capabilities,
-  type Provider,
-  type Request,
-  type Response,
-  type RunContext,
-} from "../provider/index.ts";
+import type { Capabilities, Provider, Request, Response, RunContext } from "../provider/index.ts";
 import { assistantMessage, type Message, messageText, Role } from "../schema/index.ts";
-import { defineTool, Registry } from "../tool/index.ts";
 import { TestProvider } from "../testprovider/index.ts";
+import { defineTool, Registry } from "../tool/index.ts";
 
 import {
+  MaxHopsExceededError,
   makeSwarmRouter,
   makeSwarmTrap,
-  MaxHopsExceededError,
   newSupervisor,
   newSwarm,
   runSupervisor,
@@ -86,7 +80,7 @@ function handoffCall(target: string, task: string): Message {
   return {
     role: Role.Assistant,
     content: [],
-    toolCalls: [{ id: "h1", name: "handoff_to_" + target, arguments: task ? { task } : {} }],
+    toolCalls: [{ id: "h1", name: `handoff_to_${target}`, arguments: task ? { task } : {} }],
   };
 }
 
@@ -202,9 +196,7 @@ describe("supervisor", () => {
     expect(() => newSupervisor({ provider: undefined as never, model: "x", workers: [goodWorker] })).toThrow();
     expect(() => newSupervisor({ provider: p, model: "", workers: [goodWorker] })).toThrow();
     expect(() => newSupervisor({ provider: p, model: "x", workers: [] })).toThrow();
-    expect(() =>
-      newSupervisor({ provider: p, model: "x", workers: [{ ...goodWorker, name: "supervisor" }] }),
-    ).toThrow();
+    expect(() => newSupervisor({ provider: p, model: "x", workers: [{ ...goodWorker, name: "supervisor" }] })).toThrow();
     expect(() => newSupervisor({ provider: p, model: "x", workers: [{ ...goodWorker, name: "bad name" }] })).toThrow();
     expect(() => newSupervisor({ provider: p, model: "x", workers: [goodWorker, goodWorker] })).toThrow();
   });
@@ -318,9 +310,7 @@ describe("swarm", () => {
     const router = makeSwarmRouter(8, byName);
     expect(router({ messages: [], active: "ghost", hops: 1, final: "" })).toBe("__swarm_trap__");
     const trap = makeSwarmTrap(byName);
-    expect(() => trap({ messages: [], active: "ghost", hops: 1, final: "" }, { runId: "" })).toThrow(
-      UnknownHandoffTargetError,
-    );
+    expect(() => trap({ messages: [], active: "ghost", hops: 1, final: "" }, { runId: "" })).toThrow(UnknownHandoffTargetError);
   });
 
   test("rejects a handoff_to_-prefixed domain tool at construction", () => {
@@ -346,12 +336,8 @@ describe("swarm", () => {
     expect(() => newSwarm({ agents: [], start: "a" })).toThrow();
     expect(() => newSwarm({ agents: [good], start: "" })).toThrow();
     expect(() => newSwarm({ agents: [good], start: "ghost" })).toThrow();
-    expect(() =>
-      newSwarm({ agents: [{ ...good, handoffs: ["a"] }], start: "a" }),
-    ).toThrow(); // handoff to self
-    expect(() =>
-      newSwarm({ agents: [{ ...good, handoffs: ["ghost"] }], start: "a" }),
-    ).toThrow(); // handoff to ghost
+    expect(() => newSwarm({ agents: [{ ...good, handoffs: ["a"] }], start: "a" })).toThrow(); // handoff to self
+    expect(() => newSwarm({ agents: [{ ...good, handoffs: ["ghost"] }], start: "a" })).toThrow(); // handoff to ghost
     expect(() => newSwarm({ agents: [good, { ...good, description: "y" }], start: "a" })).toThrow(); // dup name
     expect(() => newSwarm({ agents: [{ ...good, name: "bad name" }], start: "bad name" })).toThrow();
     expect(() => newSwarm({ agents: [{ ...good, provider: undefined as never }], start: "a" })).toThrow();

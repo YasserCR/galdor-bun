@@ -12,9 +12,9 @@
 
 import { APIError, type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
 import { type Message, Role, type StopReason, thinkingPart, type Usage } from "@galdor/core/schema";
+import type { GenerateRequest } from "./convert.ts";
 import { type GenerateResponse, normalizeFinishReason, synthToolID, usageFromWire } from "./convert.ts";
 import { classifyStreamError, normalizeHTTPError } from "./errors.ts";
-import type { GenerateRequest } from "./convert.ts";
 
 /** A zeroed {@link Usage} record used as the running accumulator until the stream reports counts. */
 function emptyUsage(): Usage {

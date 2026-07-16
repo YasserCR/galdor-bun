@@ -4,11 +4,15 @@ import { parseYAML } from "./yaml.ts";
 describe("parseYAML", () => {
   test("scalars: strings, numbers, bools, null", () => {
     expect(parseYAML("version: 1")).toEqual({ version: 1 });
-    expect(
-      parseYAML(
-        ["s: hello world", "n: 42", "f: 0.5", "b: true", "b2: false", "empty:", "tilde: ~"].join("\n"),
-      ),
-    ).toEqual({ s: "hello world", n: 42, f: 0.5, b: true, b2: false, empty: null, tilde: null });
+    expect(parseYAML(["s: hello world", "n: 42", "f: 0.5", "b: true", "b2: false", "empty:", "tilde: ~"].join("\n"))).toEqual({
+      s: "hello world",
+      n: 42,
+      f: 0.5,
+      b: true,
+      b2: false,
+      empty: null,
+      tilde: null,
+    });
   });
 
   test("quoted strings keep colons and hashes", () => {

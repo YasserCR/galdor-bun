@@ -14,8 +14,8 @@
 
 import { InvalidRequestError, type Request, type Response, type ToolChoice } from "@galdor/core/provider";
 import {
-  ContentType,
   type ContentPart,
+  ContentType,
   type ImageContent,
   type Message,
   messageText,
@@ -209,7 +209,7 @@ function toolChoiceToWire(c: ToolChoice | undefined): MessageRequest["tool_choic
 export function buildRequest(req: Request, stream: boolean): MessageRequest {
   if (req.model === "") throw invalidRequest("anthropic: model is required");
 
-  let maxTokens = req.maxTokens ?? DEFAULT_MAX_TOKENS;
+  const maxTokens = req.maxTokens ?? DEFAULT_MAX_TOKENS;
   const out: MessageRequest = { model: req.model, messages: [], max_tokens: maxTokens, stream };
   if (req.temperature !== undefined) out.temperature = req.temperature;
   if (req.topP !== undefined) out.top_p = req.topP;
@@ -227,7 +227,11 @@ export function buildRequest(req: Request, stream: boolean): MessageRequest {
   for (const m of req.messages) {
     switch (m.role) {
       case Role.System:
-        (out.system ??= []).push({ type: "text", text: messageText(m), ...(m.cacheControl ? { cache_control: { type: m.cacheControl.type } } : {}) });
+        (out.system ??= []).push({
+          type: "text",
+          text: messageText(m),
+          ...(m.cacheControl ? { cache_control: { type: m.cacheControl.type } } : {}),
+        });
         break;
       case Role.User:
         out.messages.push({ role: "user", content: partsToWire(m.content, m.cacheControl) });
@@ -267,7 +271,9 @@ export function buildRequest(req: Request, stream: boolean): MessageRequest {
   // Structured output → forced single tool whose input_schema is the request's.
   if (req.responseFormat?.type === "json_schema") {
     const name = structuredToolName(req.responseFormat.name);
-    out.tools = [{ name, description: "Respond by calling this tool with the structured result.", input_schema: req.responseFormat.schema }];
+    out.tools = [
+      { name, description: "Respond by calling this tool with the structured result.", input_schema: req.responseFormat.schema },
+    ];
     out.tool_choice = { type: "tool", name };
   }
 
@@ -335,7 +341,8 @@ export function responseFromWire(r: MessageResponse, raw?: Uint8Array): Response
         toolCalls.push({ id: b.id ?? "", name: b.name ?? "", arguments: (b.input ?? {}) as never });
         break;
       case "thinking":
-        if (b.thinking) message.content.push({ type: ContentType.Thinking, text: b.thinking, ...(b.signature ? { signature: b.signature } : {}) });
+        if (b.thinking)
+          message.content.push({ type: ContentType.Thinking, text: b.thinking, ...(b.signature ? { signature: b.signature } : {}) });
         break;
       case "redacted_thinking":
         if (b.data) message.content.push({ type: ContentType.RedactedThinking, signature: b.data });

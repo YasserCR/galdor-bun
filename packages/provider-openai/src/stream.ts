@@ -173,10 +173,7 @@ function parseDataLine(rawEvent: string): ChatChunk | undefined {
 }
 
 function terminalStop(state: StreamState): Event {
-  const msg =
-    state.reasoning !== ""
-      ? { role: Role.Assistant, content: [thinkingPart(state.reasoning)] }
-      : undefined;
+  const msg = state.reasoning !== "" ? { role: Role.Assistant, content: [thinkingPart(state.reasoning)] } : undefined;
   return {
     type: EventType.MessageStop,
     stopReason: state.stopReason,

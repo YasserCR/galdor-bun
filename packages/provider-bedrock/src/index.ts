@@ -183,7 +183,12 @@ export class BedrockProvider implements Provider {
       parsed = JSON.parse(new TextDecoder().decode(rawBytes)) as ConverseResponse;
     } catch (e) {
       throw classify(
-        new APIError({ kind: "server", provider: PROVIDER_NAME, statusCode: res.status, message: `decode response: ${(e as Error).message}` }),
+        new APIError({
+          kind: "server",
+          provider: PROVIDER_NAME,
+          statusCode: res.status,
+          message: `decode response: ${(e as Error).message}`,
+        }),
       );
     }
     const out = responseFromWire(parsed, rawBytes);

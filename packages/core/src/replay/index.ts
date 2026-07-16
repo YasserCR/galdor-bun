@@ -53,8 +53,8 @@ import {
   type ToolChoice,
 } from "../provider/index.ts";
 import {
-  ContentType,
   type ContentPart,
+  ContentType,
   type ImageContent,
   type Message,
   type StopReason,
@@ -558,9 +558,7 @@ export function loadFromStore(store: Store, runId: string, opts: LoadFromStoreOp
     .filter((sp) => sp.name === SPAN_PROVIDER_GENERATE || sp.name === SPAN_PROVIDER_STREAM)
     .sort((a, b) => (a.startTimeUnixNano < b.startTimeUnixNano ? -1 : a.startTimeUnixNano > b.startTimeUnixNano ? 1 : 0));
   if (providerSpans.length === 0) {
-    throw new Error(
-      `replay: run ${JSON.stringify(runId)} has no provider.generate or provider.stream spans`,
-    );
+    throw new Error(`replay: run ${JSON.stringify(runId)} has no provider.generate or provider.stream spans`);
   }
 
   const calls: RecordedCall[] = [];

@@ -98,9 +98,7 @@ export class SqliteStore implements Store {
   async add(chunks: Chunk[], _signal?: AbortSignal): Promise<void> {
     if (chunks.length === 0) return;
     const del = this.#db.prepare("DELETE FROM chunks WHERE id = ?");
-    const ins = this.#db.prepare(
-      "INSERT INTO chunks(id, document_id, idx, text, embedding, metadata) VALUES (?, ?, ?, ?, ?, ?)",
-    );
+    const ins = this.#db.prepare("INSERT INTO chunks(id, document_id, idx, text, embedding, metadata) VALUES (?, ?, ?, ?, ?, ?)");
     const run = this.#db.transaction((rows: Chunk[]) => {
       for (const c of rows) {
         if (c.id === "") throw new Error("memory/sqlite: Chunk.id is empty (caller must assign ids)");

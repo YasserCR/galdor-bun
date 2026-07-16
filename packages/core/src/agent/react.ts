@@ -14,31 +14,10 @@
  * wiring. {@link run} is the one-shot convenience wrapper around it.
  */
 
-import {
-  END,
-  Graph,
-  type NodeFunc,
-  type Router,
-  type Runnable,
-  START,
-} from "../graph/index.ts";
-import {
-  type Provider,
-  type Request,
-  type RunContext,
-} from "../provider/index.ts";
-import {
-  type Message,
-  messageText,
-  Role,
-  systemMessage,
-  userMessage,
-} from "../schema/index.ts";
-import {
-  asToolResultMessages,
-  executeCalls,
-  type Registry,
-} from "../tool/index.ts";
+import { END, Graph, type NodeFunc, type Router, type Runnable, START } from "../graph/index.ts";
+import type { Provider, Request } from "../provider/index.ts";
+import { type Message, messageText, Role, systemMessage, userMessage } from "../schema/index.ts";
+import { asToolResultMessages, executeCalls, type Registry } from "../tool/index.ts";
 
 /**
  * The value that flows through the ReAct graph as it runs.
@@ -96,17 +75,13 @@ function validateConfig(cfg: Config): void {
   if (!cfg.model) throw new Error("agent: Config.model is required");
   const caps = cfg.provider.capabilities();
   if (cfg.tools && !caps.toolCalling) {
-    throw new Error(
-      `agent: provider ${cfg.provider.name()} does not support tool calling but Config.tools is set`,
-    );
+    throw new Error(`agent: provider ${cfg.provider.name()} does not support tool calling but Config.tools is set`);
   }
   if (cfg.forceToolUse && !cfg.tools) {
     throw new Error("agent: Config.forceToolUse=true requires Config.tools to be set");
   }
   if (cfg.maxIterations !== undefined && cfg.maxIterations < 0) {
-    throw new Error(
-      `agent: Config.maxIterations must be >= 0 (got ${cfg.maxIterations}); use 0 for the default`,
-    );
+    throw new Error(`agent: Config.maxIterations must be >= 0 (got ${cfg.maxIterations}); use 0 for the default`);
   }
 }
 
@@ -230,11 +205,7 @@ export function seedState(input: string, system: string[] = []): State {
  * const answer = await run({ provider, model: "m" }, "capital of Ecuador?");
  * ```
  */
-export async function run(
-  cfg: Config,
-  input: string,
-  opts: { system?: string[]; signal?: AbortSignal } = {},
-): Promise<string> {
+export async function run(cfg: Config, input: string, opts: { system?: string[]; signal?: AbortSignal } = {}): Promise<string> {
   const r = newReAct(cfg);
   const final = await r.invoke(seedState(input, opts.system), opts.signal ? { signal: opts.signal } : {});
   if (final.stoppedAtIterationCap) throw new MaxIterationsError(final.finalText);

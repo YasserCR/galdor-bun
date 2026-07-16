@@ -41,9 +41,7 @@ export function validateToolCalls(msg: Message): ToolCallInvariantError | null {
   for (let i = 0; i < calls.length; i++) {
     const tc = calls[i]!;
     if (tc.id === "") {
-      return new ToolCallInvariantError(
-        `provider: tool call invariant violated: tool_calls[${i}] has empty id`,
-      );
+      return new ToolCallInvariantError(`provider: tool call invariant violated: tool_calls[${i}] has empty id`);
     }
     if (tc.name === "") {
       return new ToolCallInvariantError(

@@ -20,23 +20,12 @@
  * would use against a real model — only the provider changes.
  */
 
-import { z } from "zod";
 import { run } from "@galdor/core/agent";
-import { defineTool, Registry } from "@galdor/core/tool";
+import type { Capabilities, Event, Provider, Request, Response } from "@galdor/core/provider";
+import { Role, StopReason, textPart, type Usage } from "@galdor/core/schema";
 import { TestProvider } from "@galdor/core/testprovider";
-import type {
-  Capabilities,
-  Event,
-  Provider,
-  Request,
-  Response,
-} from "@galdor/core/provider";
-import {
-  Role,
-  StopReason,
-  textPart,
-  type Usage,
-} from "@galdor/core/schema";
+import { defineTool, Registry } from "@galdor/core/tool";
+import { z } from "zod";
 
 const noUsage: Usage = {
   inputTokens: 0,
@@ -136,10 +125,7 @@ async function toolUsingAnswer(): Promise<void> {
 
   const provider = new ScriptedToolProvider([askForTool, finalAnswer]);
 
-  const answer = await run(
-    { provider, model: "scripted", tools: new Registry(add) },
-    "What is 2 + 3? Use the add tool.",
-  );
+  const answer = await run({ provider, model: "scripted", tools: new Registry(add) }, "What is 2 + 3? Use the add tool.");
 
   console.log("=== tool-using answer ===");
   console.log("Q: What is 2 + 3? Use the add tool.");

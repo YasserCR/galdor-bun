@@ -6,7 +6,12 @@ import { describe, expect, test } from "bun:test";
 import type { Document } from "./index.ts";
 import { DefaultSeparators, embedderFunc, FixedSize, Recursive, Sentence } from "./index.ts";
 
-const doc = (text: string, metadata?: Record<string, string>): Document => ({ id: "d1", source: "s", text, metadata });
+const doc = (text: string, metadata?: Record<string, string>): Document => ({
+  id: "d1",
+  source: "s",
+  text,
+  ...(metadata ? { metadata } : {}),
+});
 
 describe("FixedSize", () => {
   test("splits into windows of size with the given overlap", () => {

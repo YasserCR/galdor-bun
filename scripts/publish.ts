@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 /**
  * Publish the packed @galdor/* tarballs to the npm registry, in dependency
  * order, with public access.
@@ -29,8 +31,6 @@
  *   --registry=<url>     override the registry
  */
 import { $ } from "bun";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 
 // Dependency order: core first, the four provider adapters before providerset
 // (which depends on all of them), then the leaf packages. npm does not enforce
@@ -42,6 +42,7 @@ const PUBLISH_ORDER = [
   "provider-google",
   "provider-bedrock",
   "memory-sqlite",
+  "memory-okf",
   "memory-qdrant",
   "memory-pgvector",
   "memory-s3vectors",

@@ -25,7 +25,7 @@
  * ```
  */
 
-import { z, type ZodType } from "zod";
+import { type ZodType, z } from "zod";
 import { type Message, messageText, parseJSON, systemMessage, userMessage } from "../schema/index.ts";
 import { type Provider, type Request, ResponseFormatType } from "./index.ts";
 import { type RetryConfig, withRetry } from "./retry.ts";

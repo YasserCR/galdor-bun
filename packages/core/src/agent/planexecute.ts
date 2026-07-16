@@ -10,14 +10,7 @@
  * loop into a runnable and {@link runPlanAndExecute} is the one-shot wrapper.
  */
 
-import {
-  END,
-  Graph,
-  type NodeFunc,
-  type Router,
-  type Runnable,
-  START,
-} from "../graph/index.ts";
+import { END, Graph, type NodeFunc, type Router, type Runnable, START } from "../graph/index.ts";
 import type { Provider } from "../provider/index.ts";
 import { messageText, systemMessage, userMessage } from "../schema/index.ts";
 import type { Registry } from "../tool/index.ts";
@@ -227,16 +220,9 @@ export function newPlanAndExecute(cfg: PlanExecuteConfig): Runnable<PlanExecuteS
  * const answer = await runPlanAndExecute({ provider, model: "m" }, "please do it");
  * ```
  */
-export async function runPlanAndExecute(
-  cfg: PlanExecuteConfig,
-  input: string,
-  opts: { signal?: AbortSignal } = {},
-): Promise<string> {
+export async function runPlanAndExecute(cfg: PlanExecuteConfig, input: string, opts: { signal?: AbortSignal } = {}): Promise<string> {
   const r = newPlanAndExecute(cfg);
-  const final = await r.invoke(
-    { input, plan: [], past: [], final: "", iter: 0 },
-    opts.signal ? { signal: opts.signal } : {},
-  );
+  const final = await r.invoke({ input, plan: [], past: [], final: "", iter: 0 }, opts.signal ? { signal: opts.signal } : {});
   return final.final;
 }
 
@@ -326,9 +312,15 @@ export function parseReplan(raw: string): { plan: string[]; final: string } {
 function buildReplannerPayload(s: PlanExecuteState): string {
   let b = `Original request:\n${s.input}\n\nSteps already completed:\n`;
   if (s.past.length === 0) b += "  (none)\n";
-  else s.past.forEach((r, i) => (b += `  ${i + 1}. ${r.step} -> ${r.result}\n`));
+  else
+    s.past.forEach((r, i) => {
+      b += `  ${i + 1}. ${r.step} -> ${r.result}\n`;
+    });
   b += "\nRemaining plan:\n";
   if (s.plan.length === 0) b += "  (none)\n";
-  else s.plan.forEach((step, i) => (b += `  ${i + 1}. ${step}\n`));
+  else
+    s.plan.forEach((step, i) => {
+      b += `  ${i + 1}. ${step}\n`;
+    });
   return b;
 }

@@ -1,14 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import {
-  ContentType,
-  ephemeralCache,
-  type Message,
-  Role,
-  userMessage,
-} from "../schema/index.ts";
+import { ContentType, ephemeralCache, type Message, Role, userMessage } from "../schema/index.ts";
+import { validateRequest } from "./capabilities.ts";
 import { UnsupportedError } from "./errors.ts";
 import type { Capabilities, Request } from "./index.ts";
-import { validateRequest } from "./capabilities.ts";
 
 const allCaps = (): Capabilities => ({
   streaming: true,

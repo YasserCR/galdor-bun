@@ -9,7 +9,7 @@
  *   worker_n -> supervisor
  */
 
-import { END, Graph, type Router, START, type Runnable } from "../graph/index.ts";
+import { END, Graph, type Router, type Runnable, START } from "../graph/index.ts";
 import type { Provider } from "../provider/index.ts";
 import { messageText, systemMessage, userMessage } from "../schema/index.ts";
 import { MaxHopsExceededError } from "./errors.ts";
@@ -252,10 +252,9 @@ export function parseSupervisorDecision(raw: string): SupervisorDecision {
   try {
     parsed = JSON.parse(body);
   } catch (e) {
-    throw new Error(
-      `council: supervisor decision: not a JSON {worker,task,final} object: ${e instanceof Error ? e.message : String(e)}`,
-      { cause: e },
-    );
+    throw new Error(`council: supervisor decision: not a JSON {worker,task,final} object: ${e instanceof Error ? e.message : String(e)}`, {
+      cause: e,
+    });
   }
   const obj = (parsed && typeof parsed === "object" ? parsed : {}) as Record<string, unknown>;
   const worker = typeof obj.worker === "string" ? obj.worker : "";
@@ -279,5 +278,5 @@ function buildSupervisorPayload(s: SupervisorState, workers: Worker[]): string {
     });
   }
   // Trailing newline so the payload ends cleanly.
-  return lines.join("\n") + "\n";
+  return `${lines.join("\n")}\n`;
 }

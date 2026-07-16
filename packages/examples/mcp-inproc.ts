@@ -12,9 +12,9 @@
  * server's tools, calls one, and prints the result.
  */
 
-import { z } from "zod";
 import { defineTool, Registry } from "@galdor/core/tool";
-import { Server, Client, inMemoryTransportPair } from "@galdor/mcp";
+import { Client, inMemoryTransportPair, Server } from "@galdor/mcp";
+import { z } from "zod";
 
 // The tool the server will expose over MCP.
 const add = defineTool({

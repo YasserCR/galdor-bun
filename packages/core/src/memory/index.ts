@@ -19,7 +19,7 @@
  *  - Generated identifiers come from `crypto.randomUUID()`.
  */
 
-import { messageText, type Message, Role, systemMessage } from "../schema/index.ts";
+import { type Message, messageText, Role, systemMessage } from "../schema/index.ts";
 
 // ── Long-term types ──────────────────────────────────────────────────────────
 
@@ -196,10 +196,7 @@ export function newHashingEmbedder(dim = 256): HashingEmbedder {
  * const embedder = embedderFunc(768, async (texts) => myModel.embed(texts));
  * ```
  */
-export function embedderFunc(
-  dim: number,
-  fn: (texts: string[], signal?: AbortSignal) => Promise<number[][]>,
-): Embedder {
+export function embedderFunc(dim: number, fn: (texts: string[], signal?: AbortSignal) => Promise<number[][]>): Embedder {
   return {
     embed: (texts, signal) => fn(texts, signal),
     dimensions: () => dim,
@@ -371,10 +368,7 @@ function cloneChunk(c: Chunk): Chunk {
   return out;
 }
 
-function matchesFilter(
-  meta: Record<string, string> | undefined,
-  filter: Record<string, string> | undefined,
-): boolean {
+function matchesFilter(meta: Record<string, string> | undefined, filter: Record<string, string> | undefined): boolean {
   if (filter === undefined) return true;
   for (const key of Object.keys(filter)) {
     const got = meta?.[key] ?? "";
@@ -386,9 +380,7 @@ function matchesFilter(
 /** Cosine similarity in [-1, 1]; 0 for zero-length vectors. Throws on mismatch. */
 function cosine(a: number[], b: number[]): number {
   if (a.length !== b.length) {
-    throw new Error(
-      `memory: embedding dimension mismatch: query=${a.length} vs chunk=${b.length}`,
-    );
+    throw new Error(`memory: embedding dimension mismatch: query=${a.length} vs chunk=${b.length}`);
   }
   if (a.length === 0) return 0;
   let dot = 0;
@@ -409,7 +401,10 @@ function cosine(a: number[], b: number[]): number {
 /** Rough term-frequency match in [0, 1]: query tokens found in target / count. */
 function lexicalScore(query: string, target: string): number {
   if (query === "" || target === "") return 0;
-  const q = query.toLowerCase().split(/\s+/).filter((t) => t.length > 0);
+  const q = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length > 0);
   if (q.length === 0) return 0;
   const t = target.toLowerCase();
   let hits = 0;
@@ -710,3 +705,13 @@ export function estimateTokens(s: string): number {
 // ── Chunkers ─────────────────────────────────────────────────────────────────
 
 export { type Chunker, DefaultSeparators, FixedSize, Recursive, Sentence } from "./chunk.ts";
+
+// ── Hybrid retrieval (RRF) ───────────────────────────────────────────────────
+
+export {
+  DEFAULT_RRF_K,
+  type HybridOptions,
+  HybridRetriever,
+  newHybridRetriever,
+  type Searcher,
+} from "./hybrid.ts";

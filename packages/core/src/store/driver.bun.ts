@@ -13,7 +13,7 @@
  */
 
 import { Database } from "bun:sqlite";
-import type { SqlParam, SqliteDriver, SqliteStatement } from "./driver.ts";
+import type { SqliteDriver, SqliteStatement, SqlParam } from "./driver.ts";
 
 /** Loosely-typed view of a `bun:sqlite` prepared statement. */
 interface BunStatement {

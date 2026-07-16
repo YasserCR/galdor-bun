@@ -7,8 +7,8 @@
  * typed error mapping, and SSE stream reassembly.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { ContentType, messageText } from "@galdor/core/schema";
 import { APIError, collectStream, RateLimitError } from "@galdor/core/provider";
+import { ContentType, messageText } from "@galdor/core/schema";
 import { newAnthropic } from "./index.ts";
 
 let server: { stop(): void; url: string } | undefined;

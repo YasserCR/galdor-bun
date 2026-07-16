@@ -136,7 +136,12 @@ export class AnthropicProvider implements Provider {
       body = JSON.parse(new TextDecoder().decode(rawBytes)) as MessageResponse;
     } catch (e) {
       throw classify(
-        new APIError({ kind: "server", provider: PROVIDER_NAME, statusCode: res.status, message: `decode response: ${(e as Error).message}` }),
+        new APIError({
+          kind: "server",
+          provider: PROVIDER_NAME,
+          statusCode: res.status,
+          message: `decode response: ${(e as Error).message}`,
+        }),
       );
     }
     let out = responseFromWire(body, rawBytes);

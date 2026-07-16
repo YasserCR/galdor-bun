@@ -8,8 +8,8 @@
  * card discovery cannot be turned into a server-side request forgery pivot.
  */
 
-import { A2AError, AGENT_CARD_PATH, METHOD_TASKS_GET, METHOD_TASKS_SEND, RPCError } from "./types.ts";
 import type { AgentCard, RPCResponse, Task, TaskMessage, TasksGetParams, TasksSendParams } from "./types.ts";
+import { A2AError, AGENT_CARD_PATH, METHOD_TASKS_GET, METHOD_TASKS_SEND, RPCError } from "./types.ts";
 
 /**
  * Upper bound, in bytes, on how much of a remote agent's response is buffered

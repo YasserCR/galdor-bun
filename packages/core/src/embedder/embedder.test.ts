@@ -117,7 +117,9 @@ describe("HTTPEmbedder batching & retries", () => {
     const vecs = await e.embed(inputs);
     expect(seen).toHaveLength(3); // ceil(5/2)
     expect(vecs).toHaveLength(5);
-    vecs.forEach((v, i) => expect(v[0]).toBe(inputs[i]!.length));
+    vecs.forEach((v, i) => {
+      expect(v[0]).toBe(inputs[i]!.length);
+    });
   });
 
   test("retries on 5xx then succeeds", async () => {
