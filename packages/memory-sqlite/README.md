@@ -9,6 +9,8 @@ An embedded [SQLite](https://sqlite.org) long-term memory store for
 Zero external services: it runs on the runtime's built-in SQLite (`bun:sqlite`
 on Bun, `node:sqlite` on Node ≥ 22.5).
 
+**[Documentation: memory](https://github.com/YasserCR/galdor-bun/blob/main/docs/concepts/memory.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Install
 
 ```bash

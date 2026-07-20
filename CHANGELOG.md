@@ -11,6 +11,32 @@ hygiene (docs, build metadata).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-07-20
+
+### Added
+
+- **User documentation** under [`docs/`](docs/): a quickstart whose every snippet
+  is a complete runnable file, concept guides covering all of `@galdor/core`
+  (provider, tool, graph, agent, schema, structured output, memory, embedder,
+  spellbook, council, observability, testing, replay, eval), and four end-to-end
+  patterns (RAG, multi-agent, human-in-the-loop, streaming). Every package README
+  now links to it.
+
+### Fixed
+
+- **README**: the getting-started section told readers to clone and build from
+  source, with an unfilled `<repo-url>` placeholder, even though the packages
+  have been on npm since v0.4.0. It now leads with `bun add`.
+- **README**: the runtime-support section claimed the SQLite span store and the
+  dashboard require Bun. Neither has since the driver split — the store selects
+  `bun:sqlite` or `node:sqlite` at load time and the dashboard serves over
+  `Bun.serve` or `node:http`. Only `bun build --compile` is Bun-only.
+- **CHANGELOG**: the v0.4.0 release never closed its `[Unreleased]` section, so
+  the OKF and hybrid-retrieval entries below were left unversioned. They are now
+  filed under `[0.4.0]`.
+
+## [0.4.0] - 2026-07-15
+
 ### Added
 
 - **Hybrid retrieval via Reciprocal Rank Fusion** (`HybridRetriever` in

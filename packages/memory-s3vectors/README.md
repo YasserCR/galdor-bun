@@ -5,6 +5,8 @@ long-term memory store for galdor. It implements the core `memory.Store`
 interface, so it drops in behind a `Retriever` exactly like the bundled
 `InMemoryStore` — but persists vectors in an S3 Vectors index.
 
+**[Documentation: memory](https://github.com/YasserCR/galdor-bun/blob/main/docs/concepts/memory.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Credentials
 
 Resolved by the AWS SDK's **default provider chain** (environment variables →

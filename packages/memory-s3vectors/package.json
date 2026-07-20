@@ -1,6 +1,6 @@
 {
   "name": "@galdor/memory-s3vectors",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "description": "Amazon S3 Vectors long-term memory store for galdor-bun, implementing the core memory.Store interface.",
   "author": {

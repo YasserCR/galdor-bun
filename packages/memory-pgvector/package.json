@@ -1,6 +1,6 @@
 {
   "name": "@galdor/memory-pgvector",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "description": "PostgreSQL + pgvector long-term memory store for galdor-bun: indexed cosine nearest-neighbour search.",
   "author": {

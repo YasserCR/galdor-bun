@@ -11,6 +11,8 @@ event-stream decoder — no AWS SDK client required. Covers generate + streaming
 tool calling, vision, reasoning/thinking (with signature and redacted-thinking
 round-trips), the typed error taxonomy with `Retry-After`, and cancellation.
 
+**[Documentation: provider](https://github.com/YasserCR/galdor-bun/blob/main/docs/concepts/provider.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Install
 
 ```bash

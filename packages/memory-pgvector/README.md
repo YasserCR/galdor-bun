@@ -9,6 +9,8 @@ the database and scales to large corpora. This backend is **vector-only**.
 Requires a Postgres server with the `vector` extension available, and the `pg`
 package installed (a peer dependency) when constructing from a connection string.
 
+**[Documentation: memory](https://github.com/YasserCR/galdor-bun/blob/main/docs/concepts/memory.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Usage
 
 ```ts

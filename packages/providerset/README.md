@@ -4,6 +4,8 @@ A centralized factory for galdor providers: construct any backend by name, or
 from environment variables, so provider selection is configuration rather than
 code.
 
+**[Documentation: provider](https://github.com/YasserCR/galdor-bun/blob/main/docs/concepts/provider.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Usage
 
 ```ts

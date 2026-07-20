@@ -10,6 +10,8 @@ vLLM, Ollama, …) via `baseURL`. Covers generate + streaming, tool calling,
 structured output, vision, reasoning effort, the typed error taxonomy with
 `Retry-After`, cancellation, and a stream-safe header timeout (60 s default).
 
+**[Documentation: provider](https://github.com/YasserCR/galdor-bun/blob/main/docs/concepts/provider.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Install
 
 ```bash

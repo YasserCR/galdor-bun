@@ -10,6 +10,8 @@ Runs on `Bun.serve` or as a plain `fetch` handler you can mount in any runtime.
 Includes a Host-header allowlist (anti DNS-rebinding), body/node caps on graph
 rendering, and light/dark themes.
 
+**[Documentation: observability](https://github.com/YasserCR/galdor-bun/blob/main/docs/concepts/observability.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Install
 
 ```bash

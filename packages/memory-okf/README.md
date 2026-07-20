@@ -11,6 +11,8 @@ It is a **lexical (BM25)** store: it wraps galdor's SQLite/FTS5 backend rather
 than reimplementing a ranker, and layers OKF-aware concerns on top — concept-first
 chunking, tag-membership filtering, and a ReAct-callable search tool.
 
+**[Documentation: rag](https://github.com/YasserCR/galdor-bun/blob/main/docs/patterns/rag.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Install
 
 ```bash

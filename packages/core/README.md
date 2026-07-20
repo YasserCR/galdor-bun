@@ -9,6 +9,8 @@ persists `gen_ai.*` / `galdor.*` spans.
 Runs on **Bun** (loads the TypeScript source directly) and **Node ≥ 22.5** (uses
 the compiled build) from the same package.
 
+**[Documentation](https://github.com/YasserCR/galdor-bun/blob/main/docs/README.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Install
 
 ```bash

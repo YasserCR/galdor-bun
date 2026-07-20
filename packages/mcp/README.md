@@ -10,6 +10,8 @@ recovery and bounded concurrency; the client multiplexes requests by id with a
 per-call timeout. Includes an anti-DNS-rebinding origin guard, plus an in-memory
 transport and an SSE client transport for tests.
 
+**[Documentation](https://github.com/YasserCR/galdor-bun/blob/main/docs/README.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Install
 
 ```bash

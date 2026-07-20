@@ -1,6 +1,6 @@
 {
   "name": "@galdor/memory-okf",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "description": "Open Knowledge Format (OKF) knowledge backend for galdor-bun: a BM25 memory store over markdown+frontmatter bundles, with concept-first chunking and a ReAct search tool.",
   "author": {

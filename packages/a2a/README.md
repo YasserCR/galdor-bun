@@ -10,6 +10,8 @@ Serves the Agent Card at `/.well-known/agent.json`, implements `tasks/send` and
 SSRF guard on the client (same-host redirects only, bounded body, configurable
 deadline).
 
+**[Documentation](https://github.com/YasserCR/galdor-bun/blob/main/docs/README.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Install
 
 ```bash

@@ -1,6 +1,6 @@
 {
   "name": "@galdor/cli",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "description": "The galdor command-line tool (scry, ui, cast, doctor).",
   "author": {

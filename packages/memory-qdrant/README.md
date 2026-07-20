@@ -6,6 +6,8 @@ drops in behind a `Retriever` like the bundled `InMemoryStore`, but persists
 vectors in a Qdrant collection and runs the nearest-neighbour search server-side.
 This backend is **vector-only** (`retrieve` requires `query.embedding`).
 
+**[Documentation: memory](https://github.com/YasserCR/galdor-bun/blob/main/docs/concepts/memory.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+
 ## Usage
 
 ```ts

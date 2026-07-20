@@ -9,22 +9,21 @@ defined once with [Zod](https://zod.dev) and validated at runtime; and
 first-class observability that persists `gen_ai.*` / `galdor.*` spans you can
 explore from the CLI or the bundled dashboard.
 
-## Getting started
+**[Documentation](docs/)** · [Quickstart](docs/quickstart.md) · [Concepts](docs/README.md#concepts) · [Patterns](docs/README.md#patterns)
 
-Clone the workspace and build it from source:
+## Install
 
 ```bash
-# install bun (https://bun.sh)
-curl -fsSL https://bun.sh/install | bash
-
-git clone <repo-url> galdor
-cd galdor
-bun install
-bun run build
+bun add @galdor/core @galdor/provider-anthropic
 ```
 
-The required Bun floor is recorded in [`.bun-version`](.bun-version) and
-`engines.bun` in `package.json`.
+Runs on **Bun ≥ 1.3**, which loads the TypeScript source directly, and on
+**Node ≥ 22.5**, which uses the compiled build — same package, same API, chosen
+by conditional exports. The Bun floor is recorded in
+[`.bun-version`](.bun-version) and `engines.bun`.
+
+The [quickstart](docs/quickstart.md) goes from an empty directory to a
+streaming, traced agent in about ten minutes.
 
 ## Quickstart
 
@@ -76,7 +75,9 @@ unchanged.
 | `@galdor/cli` | The `galdor` command-line tool (`scry`, `ui`, `cast`, `doctor`), compiled to a single binary. |
 
 `@galdor/core` carries no provider SDK dependencies; providers and backends live
-in their own packages so you only pull in what you use.
+in their own packages so you only pull in what you use. Each package has its own
+README, and the [concept guides](docs/README.md#concepts) cover the framework
+one idea at a time.
 
 ## Observability + dashboard
 
@@ -164,22 +165,37 @@ bun run build        # → ./galdor  (bun build --compile)
 
 Ship the resulting `galdor` binary on its own; it embeds the Bun runtime.
 
-## Node / pnpm compatibility
+## Runtime support
 
-The pure framework, protocol and provider packages — `@galdor/core` (apart from
-the SQLite span store), `@galdor/provider-*`, `@galdor/mcp` and `@galdor/a2a` —
-are runtime-agnostic once built to JavaScript and work fine under Node or pnpm.
-The `bun:sqlite` span store, the `@galdor/dashboard` server and the compiled CLI
-depend on Bun built-ins (`bun:sqlite`, `Bun.serve`, `bun build --compile`) and
-require Bun to run.
+Everything except the compiled binary runs on both Bun and Node ≥ 22.5. The
+runtime-specific pieces pick a backend at load time rather than requiring one:
+
+| | Under Bun | Under Node |
+| --- | --- | --- |
+| Module resolution | TypeScript source, loaded directly | the compiled `dist` build |
+| Span store | `bun:sqlite` | `node:sqlite`, falling back to `better-sqlite3` |
+| Dashboard server | `Bun.serve` | `node:http` |
+| Single-binary CLI | `bun build --compile` | not available |
+
+Only `bun build --compile` is genuinely Bun-only. Everything else — the
+framework, providers, memory backends, MCP and A2A — works the same either way,
+and under pnpm or npm.
 
 ## Develop
 
+Working on galdor itself rather than building with it:
+
 ```bash
+git clone https://github.com/YasserCR/galdor-bun.git
+cd galdor-bun
 bun install
 bun test
 bun run typecheck
+bun run lint
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the commit conventions and DCO
+sign-off.
 
 ## License
 
