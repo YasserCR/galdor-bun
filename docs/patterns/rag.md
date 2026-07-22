@@ -109,6 +109,10 @@ const hits = await hybrid.retrieve({ text: "error GO-2026-5856 during tls handsh
 
 Reciprocal Rank Fusion combines by *rank*, not score, so two sources with completely different scoring scales merge without normalising anything. Reach for it when identifiers, SQL, filenames or product names appear in questions.
 
+## Knowledge in git
+
+When the corpus is authored rather than scraped — internal docs, a data dictionary, runbooks — [`@galdor/memory-okf`](../concepts/okf.md) retrieves over an Open Knowledge Format bundle: markdown with YAML frontmatter, versioned in git, no vector database required. It's a BM25 `Store` you compose into a hybrid exactly like the one above, and it adds a knowledge layer on top — a link graph with graph-expanded retrieval, progressive-disclosure browsing, and `okf_search` / `okf_browse` tools an agent can call to explore before it answers.
+
 ## Multi-tenancy
 
 Don't build a store per customer. Put the tenant in chunk metadata and filter:

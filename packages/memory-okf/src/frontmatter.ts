@@ -21,12 +21,14 @@ export type FrontmatterValue = string | string[];
 /**
  * Split a document into its frontmatter text and body.
  *
- * @returns `[frontmatterText, body]`; `frontmatterText` is `""` when the
- * document has no frontmatter block.
+ * @returns `[frontmatterText, body, present]`; `present` is `false` when the
+ * document has no well-formed frontmatter block — the spec's first
+ * conformance rule requires one on every concept, so validators need the
+ * distinction; the loader itself stays permissive.
  */
-export function splitFrontmatter(text: string): [string, string] {
+export function splitFrontmatter(text: string): [string, string, boolean] {
   const lines = text.split("\n");
-  if (lines.length === 0 || (lines[0] ?? "").trim() !== DELIM) return ["", text];
+  if (lines.length === 0 || (lines[0] ?? "").trim() !== DELIM) return ["", text, false];
   let end = -1;
   for (let i = 1; i < lines.length; i++) {
     if ((lines[i] ?? "").trim() === DELIM) {
@@ -36,11 +38,11 @@ export function splitFrontmatter(text: string): [string, string] {
   }
   // Unterminated frontmatter: treat the whole thing as body rather than
   // rejecting the document (permissive conformance).
-  if (end === -1) return ["", text];
+  if (end === -1) return ["", text, false];
   const fm = lines.slice(1, end).join("\n");
   let body = lines.slice(end + 1).join("\n");
   if (body.startsWith("\n")) body = body.slice(1);
-  return [fm, body];
+  return [fm, body, true];
 }
 
 /** Parse the frontmatter subset into a key → (string | string[]) map. */

@@ -11,6 +11,51 @@ hygiene (docs, build metadata).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-07-21
+
+### Added
+
+- **`@galdor/memory-okf`: complete OKF v0.1 implementation**, audited section
+  by section against the official `SPEC.md` — no longer just ingest + search:
+  - `loadBundle`/`loadBundleFiles` return a `Bundle` carrying everything beyond
+    the concepts: per-directory `index.md` progressive disclosure (with
+    `indexFor`/`synthesizeIndex`), `log.md` change history parsed into
+    date-grouped entries with their conventional kind markers, numbered
+    citations (`bundle.citations`/`parseCitations`) and the declared
+    `okf_version`.
+  - The link graph: `outlinks`/`inlinks`/`neighborhood`, plus `GraphExpander` —
+    a `Store` decorator that appends a hit's graph neighbors to retrieval
+    results with decayed scores.
+  - Hierarchy navigation: `children`/`dirs`/`parent`/`concept`, and a second
+    ReAct tool, `okf_browse` (`newBrowseTool`), so an agent can explore a
+    bundle before searching it.
+  - Producer side: `marshal` and `writeBundle` render concepts and whole
+    bundles back to disk. Producer-defined frontmatter keys are preserved
+    under the `fm.` metadata prefix and written back, so round-tripping keeps
+    unknown fields.
+  - `bundle.validate()`/`hasErrors`: the strict conformance counterpart to the
+    permissive loader — frontmatter presence, required `type`, reserved-file
+    structure, timestamps, broken links and spec-version checks, each reported
+    as an error or warning.
+  - New retrieval filters: `FilterSince`/`FilterUntil` (ISO-8601 timestamp
+    post-filters), `MetaSection` (restrict to `# Schema`/`# Examples`/
+    `# Citations` chunks), and the `resource` URI folded into the indexed text.
+- **`@galdor/core/memory`: native BM25 lexical store.** `Bm25Store`, an
+  in-memory inverted index (Okapi BM25, Lucene-style IDF) behind a code-aware
+  tokenizer that indexes a compound identifier whole AND by its parts —
+  `customer_id` matches queries for `customer_id`, `customer` or `id`, and the
+  concept carrying the literal identifier outranks one that merely mentions
+  the parts. Exact metadata filters, `delete`, idempotent re-ingestion by
+  stable chunk id.
+
+### Changed
+
+- `@galdor/memory-okf` now wraps `Bm25Store` instead of the SQLite/FTS5 store:
+  the lexical path is dependency-lighter (the package no longer depends on
+  `@galdor/memory-sqlite`), scores are standard BM25 values, and compound
+  identifiers rank exactly. The SQLite store is unchanged and remains the
+  vector/hybrid backend.
+
 ## [0.4.1] - 2026-07-20
 
 ### Added

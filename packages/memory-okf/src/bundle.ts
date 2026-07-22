@@ -3,7 +3,8 @@
  *
  * A bundle is a directory tree of Markdown files with YAML frontmatter, one
  * `.md` per concept, with markdown links between concepts forming a directed
- * graph. `index.md` and `log.md` are reserved and skipped.
+ * graph. `index.md` and `log.md` are reserved: they are never concepts —
+ * {@link loadBundle} parses them into the bundle's navigation layer instead.
  */
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -29,6 +30,25 @@ export const MetaTimestamp = "timestamp";
 export const MetaConceptID = "concept_id";
 /** Comma-joined concept ids. */
 export const MetaOutlinks = "outlinks";
+/**
+ * Labels a chunk carved from a conventional OKF body section: `"schema"`,
+ * `"examples"` or `"citations"`. Only set on per-section chunks (i.e. when a
+ * concept is large enough to split by heading); filter on it with
+ * `query.filter[MetaSection]`.
+ */
+export const MetaSection = "section";
+/**
+ * Prefixes producer-defined frontmatter keys the spec doesn't standardize
+ * (§4.1 Extensions): a concept with `env: prod` carries
+ * `metadata["fm.env"] === "prod"`. List values keep the inline `[a, b]` form.
+ * The prefix keeps producer keys from colliding with this package's own
+ * metadata keys, and `marshal` writes them back so round-tripping preserves
+ * unknown keys, as the spec asks of consumers.
+ */
+export const MetaExtraPrefix = "fm.";
+
+/** The §4.1 fields with dedicated metadata keys; anything else is an extension. */
+const STANDARD_FRONTMATTER_KEYS = new Set([MetaType, MetaTitle, MetaDesc, MetaTags, MetaResource, MetaTimestamp]);
 
 /**
  * Concept bodies longer than this get split by their top-level `#` headings so
@@ -37,7 +57,6 @@ export const MetaOutlinks = "outlinks";
  */
 const CHUNK_CHAR_THRESHOLD = 1200;
 
-const RESERVED = new Set(["index.md", "log.md"]);
 const LINK_RE = /\[[^\]]+\]\(([^)]+)\)/g;
 const HEADING_RE = /^#[ \t]+(.+)$/gm;
 const NON_SLUG_RE = /[^a-z0-9]+/g;
@@ -54,14 +73,10 @@ export interface LoadResult {
 }
 
 /**
- * Read an OKF bundle from a directory on disk.
- *
- * Only an unreadable bundle root is a hard error; missing recommended fields
- * and broken links surface as {@link LoadResult.warnings}.
- *
- * @param root - Directory to treat as the bundle root.
+ * Read every `.md` file under a directory into a {@link BundleFiles} map with
+ * bundle-relative, forward-slash keys.
  */
-export function load(root: string): LoadResult {
+export function readBundleDir(root: string): BundleFiles {
   const files: BundleFiles = {};
   // `recursive` needs Node >= 20 / Bun; both are above our floor.
   for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
@@ -79,7 +94,22 @@ export function load(root: string): LoadResult {
     );
     files[rel] = readFileSync(abs, "utf8");
   }
-  return loadFiles(files);
+  return files;
+}
+
+/**
+ * Read an OKF bundle's concepts from a directory on disk.
+ *
+ * Only an unreadable bundle root is a hard error; missing recommended fields
+ * and broken links surface as {@link LoadResult.warnings}. This reads only the
+ * concepts — use `loadBundle` when you also need the spec's navigational
+ * material (index.md progressive disclosure, log.md history, the declared
+ * okf_version and the link graph).
+ *
+ * @param root - Directory to treat as the bundle root.
+ */
+export function load(root: string): LoadResult {
+  return loadFiles(readBundleDir(root));
 }
 
 /**
@@ -89,10 +119,50 @@ export function load(root: string): LoadResult {
  * @param files - `relative/path.md` → contents. Non-`.md` and reserved files are ignored.
  */
 export function loadFiles(files: BundleFiles): LoadResult {
-  const mdPaths = Object.keys(files)
-    .filter((p) => p.endsWith(".md") && !RESERVED.has(basename(p)))
-    .sort();
+  const { concepts } = classifyFiles(files);
+  const { documents, warnings } = buildConcepts(files, concepts);
+  return { documents, warnings };
+}
 
+/**
+ * The classified markdown paths of a bundle: concept documents versus the
+ * reserved `index.md` / `log.md` files, each list sorted.
+ *
+ * @internal Shared with `loadBundle`; not part of the public API surface.
+ */
+export function classifyFiles(files: BundleFiles): { concepts: string[]; indexes: string[]; logs: string[] } {
+  const concepts: string[] = [];
+  const indexes: string[] = [];
+  const logs: string[] = [];
+  for (const p of Object.keys(files)) {
+    if (!p.endsWith(".md")) continue;
+    switch (basename(p)) {
+      case "index.md":
+        indexes.push(p);
+        break;
+      case "log.md":
+        logs.push(p);
+        break;
+      default:
+        concepts.push(p);
+    }
+  }
+  concepts.sort();
+  indexes.sort();
+  logs.sort();
+  return { concepts, indexes, logs };
+}
+
+/**
+ * Parse the concept files into Documents. Also reports the ids of concepts
+ * lacking a frontmatter block — a conformance fact `validate` reports.
+ *
+ * @internal Shared with `loadBundle`.
+ */
+export function buildConcepts(
+  files: BundleFiles,
+  mdPaths: string[],
+): { documents: Document[]; warnings: string[]; noFrontmatter: string[] } {
   interface Raw {
     conceptId: string;
     docDir: string;
@@ -102,10 +172,12 @@ export function loadFiles(files: BundleFiles): LoadResult {
   const raws: Raw[] = [];
   const idSet = new Set<string>();
   const warnings: string[] = [];
+  const noFrontmatter: string[] = [];
 
   for (const p of mdPaths) {
     const conceptId = p.replace(/\.md$/, "");
-    const [fmText, body] = splitFrontmatter(files[p] ?? "");
+    const [fmText, body, present] = splitFrontmatter(files[p] ?? "");
+    if (!present) noFrontmatter.push(conceptId);
     const fm = parseFrontmatter(fmText);
     if (asString(fm, MetaType) === "") warnings.push(`${conceptId}: missing required frontmatter field: type`);
     const dir = posix.dirname(p);
@@ -119,23 +191,34 @@ export function loadFiles(files: BundleFiles): LoadResult {
     for (const b of broken) warnings.push(`${r.conceptId}: broken link -> ${b}`);
     const tags = asList(r.fm, MetaTags);
     const title = asString(r.fm, MetaTitle) || lastSegment(r.conceptId);
-    documents.push({
-      id: r.conceptId,
-      source: `${r.conceptId}.md`,
-      text: r.body,
-      metadata: {
-        [MetaType]: asString(r.fm, MetaType),
-        [MetaTitle]: title,
-        [MetaDesc]: asString(r.fm, MetaDesc),
-        [MetaTags]: tags.join(","),
-        [MetaResource]: asString(r.fm, MetaResource),
-        [MetaTimestamp]: asString(r.fm, MetaTimestamp),
-        [MetaConceptID]: r.conceptId,
-        [MetaOutlinks]: outlinks.join(","),
-      },
-    });
+    const metadata: Record<string, string> = {
+      [MetaType]: asString(r.fm, MetaType),
+      [MetaTitle]: title,
+      [MetaDesc]: asString(r.fm, MetaDesc),
+      [MetaTags]: tags.join(","),
+      [MetaResource]: asString(r.fm, MetaResource),
+      [MetaTimestamp]: asString(r.fm, MetaTimestamp),
+      [MetaConceptID]: r.conceptId,
+      [MetaOutlinks]: outlinks.join(","),
+    };
+    // Producer-defined keys (§4.1 Extensions) ride along under the fm.
+    // prefix so round-tripping through `marshal` preserves them.
+    for (const [key, val] of Object.entries(r.fm)) {
+      if (STANDARD_FRONTMATTER_KEYS.has(key)) continue;
+      metadata[MetaExtraPrefix + key] = encodeExtra(val);
+    }
+    documents.push({ id: r.conceptId, source: `${r.conceptId}.md`, text: r.body, metadata });
   }
-  return { documents, warnings };
+  return { documents, warnings, noFrontmatter };
+}
+
+/**
+ * Flatten a frontmatter value (scalar or list) into the string-keyed metadata
+ * contract. Lists keep the YAML inline form so `marshal` can write them back
+ * verbatim and they reparse as lists.
+ */
+function encodeExtra(v: string | string[]): string {
+  return Array.isArray(v) ? `[${v.join(", ")}]` : v;
 }
 
 /**
@@ -143,9 +226,11 @@ export function loadFiles(files: BundleFiles): LoadResult {
  * concept, unless the body is large, in which case it is split by top-level `#`
  * headings.
  *
- * Every chunk's indexed text is prefixed with the concept's title, description
- * and tags so a lexical (BM25) index matches on those fields even though the
- * store only indexes the chunk body.
+ * Every chunk's indexed text is prefixed with the concept's title, description,
+ * tags and resource so a lexical (BM25) index matches on those fields even
+ * though the store only indexes the chunk body. A chunk carved from a
+ * conventional section (`# Schema` / `# Examples` / `# Citations`) carries
+ * {@link MetaSection} so callers can filter by section.
  */
 export function chunkConcepts(docs: Document[]): Chunk[] {
   const chunks: Chunk[] = [];
@@ -164,12 +249,18 @@ export function chunkConcepts(docs: Document[]): Chunk[] {
         .replace(/^-+|-+$/g, "");
       if (slug === "") slug = "body";
       const crumb = sec.heading !== "" ? `${d.id} > ${sec.heading}` : d.id;
+      // A conventional section heading tags the chunk so callers can filter
+      // by section; only then is the metadata copied — ordinary chunks keep
+      // sharing the document's object.
+      let metadata = d.metadata;
+      const section = conventionalSection(sec.heading);
+      if (section !== "") metadata = { ...(d.metadata ?? {}), [MetaSection]: section };
       chunks.push({
         id: `${d.id}#${slug}`,
         documentId: d.id,
         index: idx,
         text: `${header}\n${crumb}\n${sec.text}`,
-        ...(d.metadata ? { metadata: d.metadata } : {}),
+        ...(metadata ? { metadata } : {}),
       });
       idx++;
     }
@@ -177,20 +268,50 @@ export function chunkConcepts(docs: Document[]): Chunk[] {
   return chunks;
 }
 
-/** The folded "title. description tags: …" line prefixed onto every chunk. */
+/** The folded "title. description tags: … resource: …" line prefixed onto every chunk. */
 function chunkHeader(d: Document): string {
   const m = d.metadata ?? {};
   const tags = (m[MetaTags] ?? "").split(",").join(", ");
-  return `${m[MetaTitle] ?? ""}. ${m[MetaDesc] ?? ""} tags: ${tags}`;
+  let h = `${m[MetaTitle] ?? ""}. ${m[MetaDesc] ?? ""} tags: ${tags}`;
+  // Fold the resource URI in too, so a query naming the physical resource (a
+  // warehouse table, a URL) matches the concept even though the URI lives in
+  // frontmatter, not the body.
+  const res = m[MetaResource] ?? "";
+  if (res !== "") h += ` resource: ${res}`;
+  return h;
 }
 
-interface Section {
+/**
+ * Map a top-level heading to its OKF conventional section label, or `""` when
+ * the heading is not one of them.
+ *
+ * @internal Shared with the citations parser.
+ */
+export function conventionalSection(heading: string): string {
+  switch (heading.trim().toLowerCase()) {
+    case "schema":
+      return "schema";
+    case "examples":
+      return "examples";
+    case "citations":
+      return "citations";
+    default:
+      return "";
+  }
+}
+
+/** A body section delimited by top-level `#` headings. @internal */
+export interface Section {
   heading: string;
   text: string;
 }
 
-/** Split a body into sections at each top-level `#` heading. */
-function splitByHeading(body: string): Section[] {
+/**
+ * Split a body into sections at each top-level `#` heading.
+ *
+ * @internal Shared with the citations parser.
+ */
+export function splitByHeading(body: string): Section[] {
   const locs = [...body.matchAll(HEADING_RE)];
   if (locs.length === 0) return [{ heading: "", text: body }];
 
@@ -212,8 +333,10 @@ function splitByHeading(body: string): Section[] {
 /**
  * Extract markdown links from a body and resolve each to a concept id in the
  * bundle.
+ *
+ * @internal Shared with `validate`.
  */
-function resolveLinks(body: string, docDir: string, idSet: Set<string>, self: string): { outlinks: string[]; broken: string[] } {
+export function resolveLinks(body: string, docDir: string, idSet: Set<string>, self: string): { outlinks: string[]; broken: string[] } {
   const outlinks: string[] = [];
   const broken: string[] = [];
   const seen = new Set<string>();
@@ -230,6 +353,14 @@ function resolveLinks(body: string, docDir: string, idSet: Set<string>, self: st
     }
   }
   return { outlinks, broken };
+}
+
+/** Statelessly (no `g` flag) matches a markdown link anywhere in a line. */
+const HAS_LINK_RE = /\[[^\]]+\]\(([^)]+)\)/;
+
+/** Whether a body line contains a markdown link. @internal Shared with `validate`. */
+export function containsMarkdownLink(line: string): boolean {
+  return HAS_LINK_RE.test(line);
 }
 
 /**
@@ -251,7 +382,25 @@ export function resolveLink(target: string, docDir: string): string {
   return abs.replace(/\.md$/, "");
 }
 
-function lastSegment(id: string): string {
+/** The last path segment of a concept id. @internal */
+export function lastSegment(id: string): string {
   const i = id.lastIndexOf("/");
   return i >= 0 ? id.slice(i + 1) : id;
+}
+
+/** The parent directory of a concept id (`""` = bundle root). @internal */
+export function dirOfId(id: string): string {
+  const d = posix.dirname(id);
+  return d === "." || d === "/" ? "" : d;
+}
+
+/**
+ * Map the spellings of "the bundle root" (`"."`, `"/"`) to `""` and strip a
+ * trailing slash, so callers can pass whatever is handy.
+ *
+ * @internal
+ */
+export function normalizeDir(dir: string): string {
+  if (dir === "." || dir === "/") return "";
+  return dir.endsWith("/") ? dir.slice(0, -1) : dir;
 }

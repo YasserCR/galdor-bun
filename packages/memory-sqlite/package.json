@@ -1,6 +1,6 @@
 {
   "name": "@galdor/memory-sqlite",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "type": "module",
   "description": "Embedded SQLite long-term memory store for galdor-bun: FTS5 lexical (BM25) + brute-force cosine vector search.",
   "author": {

@@ -11,42 +11,47 @@
  * file). {@link chunkConcepts} turns them into retrieval chunks concept-first:
  * one chunk per concept, split by top-level headings only when the body is
  * large, with each chunk's indexed text prefixed by the concept's title,
- * description and tags. {@link OkfStore} indexes those chunks for BM25
- * retrieval by wrapping galdor's SQLite/FTS5 store — reusing that proven
- * lexical ranker rather than reimplementing one — and layers OKF-aware concerns
- * on top: tag-membership filtering (via the reserved {@link FilterTag} key)
- * without changing the core `Query` contract, and a ReAct-callable search tool
- * ({@link newSearchTool}).
+ * description, tags and resource. {@link OkfStore} indexes those chunks for
+ * BM25 retrieval using galdor's native lexical index (`Bm25Store` in
+ * `@galdor/core/memory`) and layers OKF-aware concerns on top: tag-membership
+ * and timestamp filtering without changing the core `Query` contract, and a
+ * ReAct-callable search tool ({@link newSearchTool}).
  *
- * {@link open} is the one-liner (load + chunkConcepts + newStore); use the
- * pieces directly when you also want the documents — for example to build a
- * second, vector-backed source and fuse the two under a `HybridRetriever` for
- * hybrid search.
+ * # The whole bundle
  *
- * # Stability and versioning
+ * `load` reads only the concepts. {@link loadBundle} reads everything else
+ * the spec layers on top and returns a {@link Bundle}: per-directory
+ * `index.md` progressive disclosure (§6), `log.md` change history (§7),
+ * numbered citations (§8), the declared `okf_version` (§11), the link graph
+ * (§5 — navigable via `outlinks`/`inlinks`/`neighborhood` and usable at
+ * retrieval time via {@link GraphExpander}) and the directory hierarchy (§3 —
+ * `children`/`dirs`/`parent`, backing the {@link newBrowseTool} agent tool).
  *
- * This backend is a lexical (BM25) Store. Hybrid retrieval (BM25 fused with a
- * dense ranking via Reciprocal Rank Fusion) is provided generically by
- * `HybridRetriever` in `@galdor/core/memory`, not here.
+ * # Writing and validating
  *
- * The OKF format itself is versioned independently: a bundle declares its spec
- * revision via `okf_version` in `index.md`, and this reader is deliberately
- * permissive (only `type` is required; unknown fields, unknown types and broken
- * links are tolerated, not rejected).
+ * The package writes OKF as well as reads it: {@link marshal} renders a
+ * concept back to markdown + frontmatter, and {@link writeBundle} writes a
+ * whole bundle to disk — producer-defined frontmatter keys are preserved
+ * under the `fm.` metadata prefix and written back. {@link Bundle.validate}
+ * is the strict counterpart to the permissive loader; gate a publish with
+ * {@link hasErrors}.
  *
- * # Tokenization note
+ * # Tokenization
  *
- * Because this backend wraps the SQLite/FTS5 store, tokenization follows FTS5's
- * default unicode61 tokenizer: `customer_id` matches via its parts (`customer`,
- * `id`) rather than as a single compound token. This differs slightly from
- * OKF's reference tokenizer, which also keeps the compound.
+ * The BM25 backend uses the core's code-aware tokenizer, which keeps a
+ * compound identifier AND emits its parts: `customer_id` is indexed as
+ * `customer_id`, `customer` and `id`. A query for the whole identifier, or
+ * for any part, therefore matches — and the concept carrying the literal
+ * identifier outranks one that merely mentions the parts. This matches OKF's
+ * reference tokenizer, which also keeps the compound.
  */
 
 import type { Chunk, Query, Result, Store } from "@galdor/core/memory";
+import { Bm25Store } from "@galdor/core/memory";
 import { defineTool } from "@galdor/core/tool";
-import { openSqlite, type SqliteStore } from "@galdor/memory-sqlite";
 import { z } from "zod";
-import { chunkConcepts, load, MetaConceptID, MetaTags, MetaTitle, MetaType } from "./bundle.ts";
+import { chunkConcepts, load, MetaConceptID, MetaSection, MetaTags, MetaTimestamp, MetaTitle, MetaType } from "./bundle.ts";
+import type { Bundle } from "./okfbundle.ts";
 
 export {
   type BundleFiles,
@@ -56,37 +61,57 @@ export {
   loadFiles,
   MetaConceptID,
   MetaDesc,
+  MetaExtraPrefix,
   MetaOutlinks,
   MetaResource,
+  MetaSection,
   MetaTags,
   MetaTimestamp,
   MetaTitle,
   MetaType,
 } from "./bundle.ts";
+export { type Citation, parseCitations } from "./citations.ts";
 export { asList, asString, type FrontmatterValue, parseFrontmatter, splitFrontmatter } from "./frontmatter.ts";
+export { GraphExpander, type GraphExpanderOptions } from "./graph.ts";
+export { type Index, type Log, type LogEntry, OKF_VERSION_KEY } from "./indexfile.ts";
+export { Bundle, loadBundle, loadBundleFiles, SUPPORTED_MAJOR } from "./okfbundle.ts";
+export { hasErrors, type Problem, type Severity } from "./validate.ts";
+export { marshal, writeBundle } from "./write.ts";
 
 /**
- * A reserved `Query.filter` key understood by {@link OkfStore.retrieve}.
+ * Reserved `Query.filter` keys understood by {@link OkfStore.retrieve}. They
+ * are not stored metadata but query-time directives the core key/value
+ * contract cannot express, applied as post-filters:
  *
- * OKF tags are a list but `Query.filter` does exact key/value matching, so tag
- * membership is handled here (as a post-filter) instead of by widening the core
- * `Query` contract. `filter: { [FilterTag]: "revenue" }` keeps only results
- * whose concept carries that tag.
+ * - {@link FilterTag} keeps only results whose concept carries the given tag
+ *   (OKF tags are a list, not a scalar).
+ * - {@link FilterSince} / {@link FilterUntil} keep only results whose
+ *   timestamp is `>=` / `<=` the given value, compared as ISO-8601 strings
+ *   (lexicographic order matches chronological order for that format). A
+ *   concept with no timestamp is excluded whenever either bound is set.
+ *
+ * Every other filter entry — including {@link MetaSection} — is a real
+ * metadata key pushed down to the underlying store as an exact match.
  */
 export const FilterTag = "tag";
+export const FilterSince = "since";
+export const FilterUntil = "until";
+
+const RESERVED_FILTERS = new Set([FilterTag, FilterSince, FilterUntil]);
 
 /**
  * A {@link Store} over an OKF bundle — a lexical (BM25) backend.
  *
- * It wraps galdor's SQLite/FTS5 store and adds OKF-aware concerns
- * (concept-first chunks, tag-membership filtering). It is a drop-in `Store`;
- * compose it with a vector `Retriever` under a `HybridRetriever` for hybrid
- * search.
+ * It wraps galdor's native BM25 index, whose code-aware tokenizer keeps
+ * compound identifiers findable both whole and by their parts, and adds
+ * OKF-aware concerns (concept-first chunks, tag/timestamp filtering). It is a
+ * drop-in `Store`; compose it with a vector `Retriever` under a
+ * `HybridRetriever` for hybrid search.
  */
 export class OkfStore implements Store {
-  readonly #inner: SqliteStore;
+  readonly #inner: Bm25Store;
 
-  constructor(inner: SqliteStore) {
+  constructor(inner: Bm25Store) {
     this.#inner = inner;
   }
 
@@ -98,23 +123,36 @@ export class OkfStore implements Store {
   /**
    * Run a BM25 query.
    *
-   * The reserved {@link FilterTag} key is applied as a tag-membership
-   * post-filter; every other filter entry is pushed down to the underlying
-   * store as an exact metadata match.
+   * The reserved keys ({@link FilterTag}, {@link FilterSince},
+   * {@link FilterUntil}) are applied as post-filters; every other filter
+   * entry is pushed down to the underlying store as an exact metadata match.
    */
   async retrieve(query: Query, signal?: AbortSignal): Promise<Result[]> {
-    const wantTag = query.filter?.[FilterTag] ?? "";
+    const filter = query.filter ?? {};
+    const wantTag = filter[FilterTag] ?? "";
+    const since = filter[FilterSince] ?? "";
+    const until = filter[FilterUntil] ?? "";
+
     let q = query;
-    if (wantTag !== "") {
-      // Rebuild the query without the reserved key so the caller's object is
+    if (wantTag !== "" || since !== "" || until !== "") {
+      // Rebuild the query without the reserved keys so the caller's object is
       // never mutated and the store sees only real metadata keys.
+      const passthrough = Object.fromEntries(Object.entries(filter).filter(([k]) => !RESERVED_FILTERS.has(k)));
       const { filter: _reserved, ...rest } = query;
-      const passthrough = Object.fromEntries(Object.entries(query.filter ?? {}).filter(([k]) => k !== FilterTag));
       q = Object.keys(passthrough).length > 0 ? { ...rest, filter: passthrough } : rest;
     }
     const res = await this.#inner.retrieve(q, signal);
-    if (wantTag === "") return res;
-    return res.filter((r) => hasTag(r.chunk.metadata?.[MetaTags] ?? "", wantTag));
+    if (wantTag === "" && since === "" && until === "") return res;
+    return res.filter((r) => {
+      if (wantTag !== "" && !hasTag(r.chunk.metadata?.[MetaTags] ?? "", wantTag)) return false;
+      if (since !== "" || until !== "") {
+        const ts = r.chunk.metadata?.[MetaTimestamp] ?? "";
+        if (ts === "") return false;
+        if (since !== "" && ts < since) return false;
+        if (until !== "" && ts > until) return false;
+      }
+      return true;
+    });
   }
 
   /** Remove every chunk of a concept. */
@@ -138,7 +176,7 @@ export class OkfStore implements Store {
  * of {@link chunkConcepts}). The caller owns {@link OkfStore.close}.
  */
 export async function newStore(chunks: Chunk[]): Promise<OkfStore> {
-  const inner = openSqlite(":memory:");
+  const inner = new Bm25Store();
   try {
     await inner.add(chunks);
   } catch (e) {
@@ -153,7 +191,8 @@ export async function newStore(chunks: Chunk[]): Promise<OkfStore> {
  *
  * This is {@link load} + {@link chunkConcepts} + {@link newStore}; use the
  * pieces directly when you also need the documents (e.g. to build a second,
- * vector-backed source for hybrid retrieval).
+ * vector-backed source for hybrid retrieval), and {@link loadBundle} when you
+ * need the graph, navigation, history or validation.
  */
 export async function open(root: string): Promise<OkfStore> {
   return newStore(chunkConcepts(load(root).documents));
@@ -174,9 +213,11 @@ export interface SearchHit {
 
 /**
  * Wrap a retrieval source as a ReAct-callable tool so an agent can query an OKF
- * bundle by text, optionally narrowing by concept `type` or `tag`.
+ * bundle by text, optionally narrowing by concept `type`, `tag`, timestamp
+ * bounds or conventional body `section`.
  *
- * Pass an {@link OkfStore} (so the tag filter is honored) or any `Store`.
+ * Pass an {@link OkfStore} (so the tag/since/until filters are honored) or any
+ * `Store`.
  *
  * @example
  * ```ts
@@ -189,17 +230,24 @@ export function newSearchTool(store: Store) {
     name: "okf_search",
     description:
       "Search the Open Knowledge Format bundle for concepts relevant to a query. " +
-      'Optionally filter by concept type (e.g. Metric, "Warehouse Table") or a tag.',
+      'Optionally filter by concept type (e.g. Metric, "Warehouse Table"), a tag, ' +
+      "ISO-8601 timestamp bounds, or a conventional body section.",
     input: z.object({
       query: z.string().describe("What to search for."),
       type: z.string().optional().describe("Narrow to one concept type."),
       tag: z.string().optional().describe("Narrow to concepts carrying this tag."),
+      since: z.string().optional().describe("Keep concepts stamped at or after this ISO-8601 timestamp."),
+      until: z.string().optional().describe("Keep concepts stamped at or before this ISO-8601 timestamp."),
+      section: z.string().optional().describe('Narrow to chunks from one conventional section: "schema", "examples" or "citations".'),
       k: z.number().int().positive().optional().describe("How many hits to return."),
     }),
-    handler: async ({ query, type, tag, k }): Promise<{ hits: SearchHit[] }> => {
+    handler: async ({ query, type, tag, since, until, section, k }): Promise<{ hits: SearchHit[] }> => {
       const filter: Record<string, string> = {};
       if (type) filter[MetaType] = type;
       if (tag) filter[FilterTag] = tag;
+      if (since) filter[FilterSince] = since;
+      if (until) filter[FilterUntil] = until;
+      if (section) filter[MetaSection] = section;
       const q: Query = { text: query, ...(k ? { k } : {}), ...(Object.keys(filter).length > 0 ? { filter } : {}) };
       const res = await store.retrieve(q);
       return {
@@ -210,6 +258,55 @@ export function newSearchTool(store: Store) {
           score: r.score,
           snippet: snippet(r.chunk.text),
         })),
+      };
+    },
+  });
+}
+
+/** One concept listed by the browse tool. */
+export interface BrowseChild {
+  concept_id: string;
+  title: string;
+  type: string;
+  description: string;
+}
+
+/**
+ * Wrap a {@link Bundle} as a ReAct-callable navigation tool: given a
+ * directory (empty for the bundle root), it returns that directory's
+ * progressive-disclosure index, its subdirectories and its direct concepts.
+ * It is the browsing complement to {@link newSearchTool} — search finds
+ * concepts by text, browse walks the tree.
+ */
+export function newBrowseTool(bundle: Bundle) {
+  return defineTool({
+    name: "okf_browse",
+    description:
+      "Browse the Open Knowledge Format bundle's directory tree. Given a directory " +
+      "(empty for the bundle root), returns its subdirectories, the concepts directly " +
+      "inside it, and the directory's index. Use it to explore what a bundle contains " +
+      "before searching.",
+    input: z.object({
+      dir: z.string().optional().describe("Bundle-relative directory to browse; empty for the root."),
+    }),
+    handler: async ({ dir }) => {
+      const idx = bundle.indexFor(dir ?? "");
+      const concepts: BrowseChild[] = bundle.children(idx.dir).map((id) => {
+        const c = bundle.concept(id);
+        return {
+          concept_id: id,
+          title: c?.metadata?.[MetaTitle] ?? id,
+          type: c?.metadata?.[MetaType] ?? "",
+          description: c?.metadata?.description ?? "",
+        };
+      });
+      return {
+        dir: idx.dir,
+        title: idx.title,
+        description: idx.description,
+        synthesized: idx.synthesized,
+        subdirs: bundle.dirs(idx.dir),
+        concepts,
       };
     },
   });

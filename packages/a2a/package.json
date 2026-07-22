@@ -1,6 +1,6 @@
 {
   "name": "@galdor/a2a",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "type": "module",
   "description": "galdor-bun a2a: Google Agent-to-Agent (A2A) protocol — JSON-RPC 2.0 over HTTP client + server.",
   "author": {

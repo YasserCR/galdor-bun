@@ -1,6 +1,6 @@
 {
   "name": "@galdor/memory-qdrant",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "type": "module",
   "description": "Qdrant long-term memory store for galdor-bun: vector search over the Qdrant HTTP REST API.",
   "author": {

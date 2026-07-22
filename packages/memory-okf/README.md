@@ -7,9 +7,12 @@ git-versioned directory tree. One `.md` file is one concept; markdown links
 between concepts form a directed graph; the only required frontmatter field is
 `type`.
 
-It is a **lexical (BM25)** store: it wraps galdor's SQLite/FTS5 backend rather
-than reimplementing a ranker, and layers OKF-aware concerns on top — concept-first
-chunking, tag-membership filtering, and a ReAct-callable search tool.
+It implements the **full OKF v0.1 spec**: a lexical (BM25) store over galdor's
+native code-aware index — `customer_id` is findable whole *and* by its parts —
+plus the knowledge layer on top: the link graph (with graph-expanded
+retrieval), per-directory `index.md` progressive disclosure, `log.md` change
+history, numbered citations, strict conformance validation, and bundle
+*writing* — with `okf_search` and `okf_browse` tools for agents.
 
 **[Documentation: rag](https://github.com/YasserCR/galdor-bun/blob/main/docs/patterns/rag.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
 
@@ -48,14 +51,38 @@ const answer = await run(
 ## Filtering
 
 Every `query.filter` entry is an exact metadata match pushed down to the store —
-except the reserved `FilterTag` key, which is a **tag-membership** post-filter
-(OKF tags are a list, but the core `Query.filter` contract does exact matching):
+except the reserved keys, which are post-filters the core key/value contract
+can't express: `FilterTag` (tag membership — OKF tags are a list) and
+`FilterSince` / `FilterUntil` (ISO-8601 timestamp bounds):
 
 ```ts
-import { FilterTag, MetaType } from "@galdor/memory-okf";
+import { FilterSince, FilterTag, MetaSection, MetaType } from "@galdor/memory-okf";
 
-await store.retrieve({ text: "revenue", filter: { [MetaType]: "Metric" } }); // by concept type
-await store.retrieve({ text: "mrr", filter: { [FilterTag]: "billing" } });    // by tag membership
+await store.retrieve({ text: "revenue", filter: { [MetaType]: "Metric" } });      // by concept type
+await store.retrieve({ text: "mrr", filter: { [FilterTag]: "billing" } });        // by tag membership
+await store.retrieve({ text: "mrr", filter: { [FilterSince]: "2026-06-01" } });   // by timestamp
+await store.retrieve({ text: "columns", filter: { [MetaSection]: "schema" } });   // by body section
+```
+
+## The whole bundle
+
+`load` reads only the concepts; `loadBundle` returns everything the spec
+layers on top — and it writes and validates too:
+
+```ts
+import { GraphExpander, hasErrors, loadBundle, newBrowseTool, writeBundle } from "@galdor/memory-okf";
+
+const bundle = loadBundle("./bundle");
+bundle.version;                          // okf_version from the root index.md
+bundle.outlinks("metrics/mrr");          // the link graph, navigable
+bundle.indexFor("tables");               // real index.md, or synthesized on the fly
+bundle.logs.get("");                     // date-grouped change history
+bundle.citations("metrics/mrr");         // numbered [n] [text](url) citations
+if (hasErrors(bundle.validate())) throw new Error("bundle not conformant"); // CI gate
+writeBundle("./out", bundle);            // producer side: render it back to disk
+
+const expander = new GraphExpander({ inner: store, bundle }); // hits + their linked concepts
+const browse = newBrowseTool(bundle);    // okf_browse: explore before searching
 ```
 
 ## Hybrid retrieval
@@ -90,27 +117,35 @@ to build a second, vector-backed source):
 
 | Export | What it does |
 |---|---|
-| `load(root)` | Read a bundle → `{ documents, warnings }` (one Document per non-reserved `.md`) |
-| `loadFiles(files)` | Same, over an in-memory `path → contents` map (embedded bundles) |
+| `load(root)` / `loadFiles(files)` | Read a bundle's concepts → `{ documents, warnings }` |
+| `loadBundle(root)` / `loadBundleFiles(files)` | The whole bundle: graph, indexes, logs, version, citations, validate |
 | `chunkConcepts(docs)` | Concept-first chunks; splits large bodies by top-level `#` headings |
-| `newStore(chunks)` | BM25 store from pre-chunked concepts |
-| `open(root)` | `load` + `chunkConcepts` + `newStore` |
-| `newSearchTool(store)` | ReAct-callable `okf_search` tool (query, type, tag, k) |
-| `FilterTag`, `Meta*` | The reserved filter key and metadata key constants |
+| `newStore(chunks)` / `open(root)` | Native BM25 store from chunks / from a directory |
+| `newSearchTool(store)` | `okf_search` tool (query, type, tag, since, until, section, k) |
+| `newBrowseTool(bundle)` | `okf_browse` tool (directory → index, subdirs, concepts) |
+| `GraphExpander` | Store decorator that appends a hit's graph neighbors, score-decayed |
+| `marshal(doc)` / `writeBundle(root, bundle)` | Producer side: render concepts / whole bundles back to disk |
+| `hasErrors(bundle.validate())` | Strict conformance gate (errors block, warnings inform) |
+| `Filter*`, `Meta*` | The reserved filter keys and metadata key constants |
 
 ## Behavior
 
-- **Reserved files** — `index.md` and `log.md` are skipped.
+- **Reserved files** — `index.md` and `log.md` are never concepts; `loadBundle`
+  parses them into the navigation layer (`indexes`, `logs`, `version`).
 - **Chunking** — one chunk per concept; bodies over 1200 chars split by top-level
   `#` headings. Each chunk's indexed text is prefixed with `title. description
-  tags: …` so BM25 matches those fields.
+  tags: … resource: …` so BM25 matches those fields; chunks from conventional
+  `# Schema` / `# Examples` / `# Citations` sections carry `section` metadata.
 - **Links** — markdown links resolve to concept ids (bundle-absolute `/x.md` and
-  relative `../x.md`); resolved ids land in the `outlinks` metadata, broken ones
-  become warnings.
+  relative `../x.md`); resolved ids land in the `outlinks` metadata (the graph's
+  edges), broken ones become warnings.
 - **Permissive** — only `type` is required; unknown fields, unknown types and
-  broken links are tolerated, not rejected. Warnings are returned, never thrown.
-- **Tokenization** — inherits FTS5's `unicode61`: `customer_id` matches via its
-  parts (`customer`, `id`) rather than as one compound token.
+  broken links are tolerated, not rejected. Producer-defined frontmatter keys are
+  preserved under the `fm.` metadata prefix and written back by `marshal`.
+  `bundle.validate()` is the strict counterpart when you need conformance.
+- **Tokenization** — galdor's code-aware tokenizer keeps compound identifiers
+  whole *and* by parts: `customer_id` matches `customer_id`, `customer` or `id`,
+  and the literal carrier outranks coincidental mentions.
 
 ## License
 

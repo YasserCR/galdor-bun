@@ -715,3 +715,7 @@ export {
   newHybridRetriever,
   type Searcher,
 } from "./hybrid.ts";
+
+// ── Native BM25 (code-aware lexical index) ───────────────────────────────────
+
+export { type Bm25Options, Bm25Store, newBm25Store, type Tokenizer, tokenize } from "./bm25.ts";

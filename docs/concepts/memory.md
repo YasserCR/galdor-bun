@@ -127,7 +127,7 @@ const openaiEmbedder = embedderFunc(1536, async (texts, signal) => {
 
 ### Backends
 
-`InMemoryStore` is for tests and small corpora — it holds everything in a `Map` and dies with the process. The real ones are separate packages implementing the same `Store` interface: `@galdor/memory-sqlite`, `@galdor/memory-pgvector`, `@galdor/memory-qdrant`, `@galdor/memory-s3vectors`, and `@galdor/memory-okf` for a git-versioned markdown corpus. Swapping one for another is a constructor change.
+`InMemoryStore` is for tests and small corpora — it holds everything in a `Map` and dies with the process. The real ones are separate packages implementing the same `Store` interface: `@galdor/memory-sqlite`, `@galdor/memory-pgvector`, `@galdor/memory-qdrant`, `@galdor/memory-s3vectors`, and [`@galdor/memory-okf`](okf.md) for a git-versioned markdown corpus with a link graph and agent tools on top. Swapping one for another is a constructor change.
 
 ## Hybrid retrieval
 

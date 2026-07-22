@@ -23,6 +23,7 @@ One page per idea. Each covers what it's for, the API you'll actually type, and 
 **Knowledge**
 
 - [Memory](concepts/memory.md) — conversation windows, chunking, stores, retrieval, hybrid fusion.
+- [OKF](concepts/okf.md) — a git-versioned markdown knowledge backend: BM25 store, link graph, progressive-disclosure browsing, and agent tools.
 - [Embedder](concepts/embedder.md) — HTTP client for self-hosted embedding servers.
 - [Spellbook](concepts/spellbook.md) — versioned prompt templates.
 
