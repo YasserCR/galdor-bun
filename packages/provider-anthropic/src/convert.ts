@@ -144,7 +144,14 @@ function partsToWire(parts: ContentPart[], cc: Message["cacheControl"]): WireBlo
   for (const p of parts) {
     switch (p.type) {
       case ContentType.Text:
-        out.push({ type: "text", text: p.text ?? "" });
+        // Skip a blank part rather than send an empty text block: the API
+        // rejects the whole turn with "text: Field required". A model that
+        // answers with tool calls alone produces exactly this, so the failure
+        // landed on an entirely normal exchange. A part that is only
+        // whitespace carries nothing either and is skipped the same way; text
+        // with content is sent verbatim.
+        if (!p.text || p.text.trim() === "") continue;
+        out.push({ type: "text", text: p.text });
         break;
       case ContentType.Image:
         if (!p.image) throw invalidRequest("anthropic: image part with nil image");
@@ -226,32 +233,46 @@ export function buildRequest(req: Request, stream: boolean): MessageRequest {
 
   for (const m of req.messages) {
     switch (m.role) {
-      case Role.System:
+      case Role.System: {
+        // An empty text block is rejected outright ("text: Field required").
+        // A blank system message carries nothing anyway, so it is dropped
+        // rather than sent; one that is only whitespace carries nothing either.
+        const text = messageText(m);
+        if (text.trim() === "") break;
         (out.system ??= []).push({
           type: "text",
-          text: messageText(m),
+          text,
           ...(m.cacheControl ? { cache_control: { type: m.cacheControl.type } } : {}),
         });
         break;
-      case Role.User:
-        out.messages.push({ role: "user", content: partsToWire(m.content, m.cacheControl) });
+      }
+      case Role.User: {
+        const blocks = partsToWire(m.content, m.cacheControl);
+        if (blocks.length === 0) throw invalidRequest("anthropic: user message has no content to send");
+        out.messages.push({ role: "user", content: blocks });
         break;
+      }
       case Role.Assistant: {
         const blocks = partsToWire(m.content, undefined);
         for (const tc of m.toolCalls ?? []) {
           const input = tc.arguments === undefined || tc.arguments === null ? {} : tc.arguments;
           blocks.push({ type: "tool_use", id: tc.id, name: tc.name, input });
         }
+        if (blocks.length === 0) {
+          throw invalidRequest("anthropic: assistant message has neither content nor tool calls");
+        }
         applyCacheControl(blocks, m.cacheControl);
         out.messages.push({ role: "assistant", content: blocks });
         break;
       }
       case Role.Tool: {
-        const block: WireBlock = {
-          type: "tool_result",
-          tool_use_id: m.toolCallId ?? "",
-          content: [{ type: "text", text: messageText(m) }],
-        };
+        const block: WireBlock = { type: "tool_result", tool_use_id: m.toolCallId ?? "" };
+        // A tool that ran and returned nothing is ordinary; wrapping that in
+        // an empty text block is not, since the API requires the text. content
+        // is optional on a tool_result, so it is left off instead — also when
+        // the result is only whitespace.
+        const text = messageText(m);
+        if (text.trim() !== "") block.content = [{ type: "text", text }];
         const last = out.messages.at(-1);
         if (last && last.role === "user") last.content.push(block);
         else out.messages.push({ role: "user", content: [block] });
@@ -297,8 +318,8 @@ function normalizeStopReason(s: string): StopReason {
     case "refusal":
       return "refusal";
     default:
-      // Empty and unknown reasons pass through as-is (matching the oracle),
-      // rather than being coerced to end_turn.
+      // Empty and unknown reasons pass through as-is rather than being
+      // coerced to end_turn.
       return s as StopReason;
   }
 }

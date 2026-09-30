@@ -6,8 +6,11 @@
  * delta plus, on the terminal frame, a finishReason and usageMetadata. The SSE
  * stream carries no {@code [DONE]} sentinel — the connection simply closes after
  * the final frame — so the closing MessageStop event is synthesized from the
- * accumulated stop reason, usage and reasoning. Consume with {@code for await},
- * or fold the events into a single Response via {@code collectStream}.
+ * accumulated stop reason, usage and reasoning. A 2xx body that carries no SSE
+ * frame at all (a plain JSON reply, an error envelope, an HTML page) fails with
+ * the start of the body instead of reading as an empty answer. Consume with
+ * {@code for await}, or fold the events into a single Response via
+ * {@code collectStream}.
  */
 
 import { APIError, type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
@@ -47,7 +50,8 @@ function hasUsage(u: GenerateResponse["usageMetadata"]): boolean {
  * @param signal - Optional abort signal to cancel the in-flight request.
  * @returns An async generator of provider events.
  * @throws {APIError} On a non-2xx response, an in-stream error frame, or a prompt blocked by the safety filter.
- * @throws {Error} When the response has no readable body.
+ * @throws {Error} When the response has no readable body, or a body without a
+ * single SSE frame (the message holds the start of that body).
  * @example
  * for await (const ev of streamGenerateContent(url, headers, body, signal)) {
  *   if (ev.type === EventType.ContentDelta) process.stdout.write(ev.contentDelta);
@@ -116,7 +120,12 @@ export async function* streamGenerateContent(
         const argsDelta = p.functionCall.args === undefined ? "" : JSON.stringify(p.functionCall.args);
         yield {
           type: EventType.ToolCallDelta,
-          toolCallDelta: { id, name: p.functionCall.name, argumentsDelta: argsDelta },
+          toolCallDelta: {
+            id,
+            name: p.functionCall.name,
+            argumentsDelta: argsDelta,
+            ...(p.thoughtSignature ? { signature: p.thoughtSignature } : {}),
+          },
         };
       } else if (p.thought && p.text) {
         // Accumulate reasoning; do not forward it on the live stream.
@@ -129,6 +138,7 @@ export async function* streamGenerateContent(
   };
 
   const decoder = new TextDecoder();
+  const witness = new StreamWitness();
   let buffer = "";
 
   // SSE frames are separated by a blank line. Tolerate both LF ("\n\n") and
@@ -140,15 +150,23 @@ export async function* streamGenerateContent(
     while ((m = FRAME_SEP.exec(buffer)) !== null) {
       const rawEvent = buffer.slice(0, m.index);
       buffer = buffer.slice(m.index + m[0].length);
+      witness.observe(rawEvent);
       yield* handleFrame(rawEvent);
     }
   }
 
   // Flush a trailing frame that arrived without a terminating blank line: the
   // upstream connection may close immediately after the final data line.
+  buffer += decoder.decode();
+  witness.observe(buffer);
   if (buffer.trim() !== "") {
     yield* handleFrame(buffer);
   }
+
+  // A 2xx that carried no stream at all is a failure with the body in it, not
+  // an empty answer.
+  const stray = witness.noStream();
+  if (stray !== undefined) throw noStreamError(stray);
 
   // Synthesize the terminal MessageStop, carrying any accumulated reasoning.
   const stop: Event = { type: EventType.MessageStop, stopReason, usage, model };
@@ -186,4 +204,50 @@ function parseDataLine(rawEvent: string): GenerateResponse | undefined {
     // Skip malformed lines without surfacing transport hiccups.
     return undefined;
   }
+}
+
+/** Caps how much of a non-SSE body is kept for the error. */
+const STRAY_LIMIT = 240;
+
+/**
+ * Watches the lines of a response body: counts the SSE `data:` frames and keeps
+ * the start of whatever arrived that was not SSE at all, so a 2xx body with no
+ * stream in it can fail with that body in the message.
+ */
+class StreamWitness {
+  #frames = 0;
+  #stray = "";
+
+  /** Fold one block of raw body text into the tally. */
+  observe(block: string): void {
+    for (const raw of block.split("\n")) {
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      if (line === "" || line.startsWith(":")) continue;
+      if (line.startsWith("event:")) continue;
+      if (line.startsWith("data:")) {
+        this.#frames++;
+        continue;
+      }
+      if (line.startsWith("id:") || line.startsWith("retry:")) continue;
+      this.#keepStray(line);
+    }
+  }
+
+  /** @returns The start of the body when it held no SSE frame, else `undefined`. */
+  noStream(): string | undefined {
+    return this.#frames > 0 ? undefined : this.#stray.trim();
+  }
+
+  #keepStray(line: string): void {
+    if (this.#stray.length >= STRAY_LIMIT) return;
+    if (this.#stray.length > 0) this.#stray += " ";
+    const room = STRAY_LIMIT - this.#stray.length;
+    this.#stray += line.length > room ? `${line.slice(0, room)}…` : line;
+  }
+}
+
+/** Describe a successful response that was not a stream. */
+function noStreamError(body: string): Error {
+  if (body === "") return new Error("google: the endpoint answered without a stream and with an empty body");
+  return new Error(`google: the endpoint answered without a stream: ${body}`);
 }

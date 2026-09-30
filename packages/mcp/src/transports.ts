@@ -697,7 +697,11 @@ export class SSETransport implements Transport {
     return this.#server.ready;
   }
 
-  /** The base URL a client transport should dial. Await {@link ready} first when constructed with port `0`. */
+  /**
+   * The server's base URL. The event stream is served at `${url}/sse`, which is
+   * what an {@link SSEClientTransport} dials. Await {@link ready} first when
+   * constructed with port `0`.
+   */
   get url(): string {
     return `http://localhost:${this.port}`;
   }
@@ -789,47 +793,46 @@ export function sseTransportAddr(t: Transport): string | null {
 
 // ── SSE transport (client side) ──────────────────────────────────────────────
 
-/** The slice of the `EventSource` web API this transport uses. */
-interface EventSourceLike {
-  addEventListener(type: string, listener: (e: { data?: unknown }) => void): void;
-  close(): void;
+/** Options for {@link SSEClientTransport}. */
+export interface SSEClientOptions {
+  /**
+   * Override the `fetch` used to open the stream and to POST frames (auth,
+   * custom agent, proxy). Defaults to the global `fetch`.
+   */
+  fetch?: FetchLike;
 }
 
-function openEventSource(url: string): EventSourceLike {
-  const ctor = (globalThis as { EventSource?: new (u: string) => EventSourceLike }).EventSource;
-  if (ctor) return new ctor(url);
-  return new FetchEventSource(url);
+/** Callbacks an {@link EventStreamReader} reports to. */
+interface EventStreamHandlers {
+  /** One complete event with a non-empty (trimmed) payload. */
+  onEvent(type: string, data: string): void;
+  /**
+   * The stream will deliver nothing more. `opened` is false when it was never
+   * established (refused or unreachable) and true when it ended afterwards.
+   */
+  onEnd(reason: string, opened: boolean): void;
 }
 
 /**
- * A `fetch`-based stand-in for the `EventSource` web API, for runtimes (such as
- * a bare Node) that ship no global `EventSource`. It opens the stream with
- * `fetch`, reads the response body, and parses the Server-Sent Events wire
- * format into `event`/`data` frames, dispatching them to listeners registered
- * with {@link addEventListener} — the small slice {@link SSEClientTransport}
- * relies on. Only the fields this transport needs (`event`, `data`) are
- * honored; `id`/`retry`/reconnection are intentionally omitted.
+ * Reads a Server-Sent Events stream over `fetch` and reports each event. Only
+ * `event` and `data` are honored; `id`, `retry` and reconnection are not, so a
+ * dropped stream ends the session instead of silently starting a new one.
  */
-class FetchEventSource implements EventSourceLike {
-  readonly #listeners = new Map<string, Array<(e: { data?: unknown }) => void>>();
+class EventStreamReader {
   readonly #controller = new AbortController();
+  readonly #handlers: EventStreamHandlers;
   #closed = false;
 
-  // SSE frame-parser state: the current event's `event:` name and `data:` lines.
+  // Parser state: the current event's name and its `data:` lines.
   #buf = "";
-  #eventType = "message";
+  #eventType = "";
   #dataLines: string[] = [];
 
-  constructor(url: string) {
-    // Deferred to a microtask via the fetch promise, so the constructing
-    // transport can register its listeners synchronously before any frame lands.
-    void this.#run(url);
-  }
-
-  addEventListener(type: string, listener: (e: { data?: unknown }) => void): void {
-    const arr = this.#listeners.get(type);
-    if (arr) arr.push(listener);
-    else this.#listeners.set(type, [listener]);
+  constructor(url: string, fetchImpl: FetchLike, handlers: EventStreamHandlers) {
+    this.#handlers = handlers;
+    // Deferred to a microtask via the fetch promise, so the caller finishes
+    // wiring up before any event lands.
+    void this.#run(url, fetchImpl);
   }
 
   close(): void {
@@ -838,22 +841,21 @@ class FetchEventSource implements EventSourceLike {
     this.#controller.abort();
   }
 
-  #emit(type: string, data?: string): void {
-    const arr = this.#listeners.get(type);
-    if (!arr) return;
-    for (const l of arr) l({ data });
-  }
-
-  async #run(url: string): Promise<void> {
+  async #run(url: string, fetchImpl: FetchLike): Promise<void> {
+    let opened = false;
     try {
-      const res = await fetch(url, {
+      const res = await fetchImpl(url, {
         headers: { Accept: "text/event-stream" },
         signal: this.#controller.signal,
       });
       if (!res.ok || !res.body) {
-        if (!this.#closed) this.#emit("error");
+        // The status is what tells a refused stream (401: a token is missing)
+        // from an unreachable one, so it travels with the reason.
+        const body = (await res.text().catch(() => "")).slice(0, 4096).trim();
+        this.#end(`server returned HTTP ${res.status} opening the stream: ${body}`, false);
         return;
       }
+      opened = true;
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       for (;;) {
@@ -861,10 +863,21 @@ class FetchEventSource implements EventSourceLike {
         if (done) break;
         this.#feed(decoder.decode(value, { stream: true }));
       }
-      if (!this.#closed) this.#emit("error"); // stream ended without an explicit close
-    } catch {
-      if (!this.#closed) this.#emit("error");
+      this.#feed(decoder.decode());
+      // A last line and an event not terminated by a blank line still count.
+      if (this.#buf !== "") this.#onLine(this.#buf.endsWith("\r") ? this.#buf.slice(0, -1) : this.#buf);
+      this.#buf = "";
+      this.#dispatch();
+      this.#end("the server closed the stream", true);
+    } catch (err) {
+      this.#end(String(err), opened);
     }
+  }
+
+  #end(reason: string, opened: boolean): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#handlers.onEnd(reason, opened);
   }
 
   /** Buffer incoming text and cut it into complete (CR?LF-terminated) lines. */
@@ -882,82 +895,190 @@ class FetchEventSource implements EventSourceLike {
   /** Apply one SSE line: a blank line dispatches the accumulated event. */
   #onLine(line: string): void {
     if (line === "") {
-      if (this.#dataLines.length > 0) this.#emit(this.#eventType, this.#dataLines.join("\n"));
-      this.#eventType = "message";
-      this.#dataLines = [];
+      this.#dispatch();
       return;
     }
-    if (line.startsWith(":")) return; // comment line
+    if (line.startsWith(":")) return; // comment: a keep-alive for proxies
     const colon = line.indexOf(":");
     const field = colon === -1 ? line : line.slice(0, colon);
-    let value = colon === -1 ? "" : line.slice(colon + 1);
-    if (value.startsWith(" ")) value = value.slice(1);
+    const value = colon === -1 ? "" : line.slice(colon + 1).trim();
     if (field === "event") this.#eventType = value;
     else if (field === "data") this.#dataLines.push(value);
     // `id`, `retry`, and any unknown field are ignored.
   }
+
+  /** Report the accumulated event, if it carries anything, and reset. */
+  #dispatch(): void {
+    const data = this.#dataLines.join("\n").trim();
+    // "message" is the default event type, so a server may omit the line.
+    const type = this.#eventType || "message";
+    this.#eventType = "";
+    this.#dataLines = [];
+    if (data === "" || this.#closed) return;
+    this.#handlers.onEvent(type, data);
+  }
 }
 
 /**
- * Dials an {@link SSETransport}. Opens the `GET /sse` stream, learns the POST
- * endpoint from the first `endpoint` event, POSTs each outbound frame there, and
- * queues inbound `message` events for `receive`.
+ * Dials a server speaking the HTTP+SSE transport (the 2024-11-05 revision of
+ * the spec, as served by {@link SSETransport}). Opens the event stream at the
+ * URL it is given, learns the POST endpoint from the first `endpoint` event,
+ * POSTs each outbound frame there, and queues inbound `message` events for
+ * `receive`.
+ *
+ * The URL is used as given: pass the stream's full URL, including its path and
+ * any query string (`https://mcp.example.com/sse`,
+ * `https://host/v1/stream?key=abc`). It must be an absolute http or https URL.
+ *
+ * The stream is opened on first `send` or `receive`, not by the constructor, so
+ * a transport that is built and never used holds no connection. The announced
+ * endpoint may be absolute or relative; it is resolved against the stream URL.
+ * When the server ends the stream the transport closes: `receive` returns
+ * `null` and pending calls fail instead of waiting out their deadlines. A
+ * server that answers a POST with JSON in the body is accepted too; that reply
+ * is queued like a `message` event.
+ *
+ * Pass {@link SSEClientOptions.fetch} to authenticate: the same function opens
+ * the stream and POSTs every frame, so headers it adds reach both.
+ *
+ * @throws {Error} From the constructor when the URL is not an absolute http or
+ * https URL.
+ * @example
+ * ```ts
+ * const t = new SSEClientTransport("https://mcp.example.com/sse", {
+ *   fetch: (url, init) => {
+ *     const headers = new Headers(init?.headers);
+ *     headers.set("Authorization", `Bearer ${token}`);
+ *     return fetch(url, { ...init, headers });
+ *   },
+ * });
+ * ```
  */
 export class SSEClientTransport implements Transport {
-  readonly #base: string;
-  readonly #es: EventSourceLike;
+  readonly #streamURL: string;
+  readonly #fetch: FetchLike;
   readonly #frames = new FrameChannel();
+  #reader: EventStreamReader | null = null;
   #endpoint: string | null = null;
   readonly #endpointReady: Promise<void>;
+  #resolveReady!: () => void;
+  #rejectReady!: (e: unknown) => void;
   #closed = false;
 
-  constructor(baseURL: string) {
-    this.#base = baseURL.replace(/\/$/, "");
-    let resolveReady!: () => void;
-    let rejectReady!: (e: unknown) => void;
+  constructor(url: string, opts: SSEClientOptions = {}) {
+    let u: URL;
+    try {
+      u = new URL(url);
+    } catch (err) {
+      throw new Error(`mcp: parse url: ${(err as Error).message}`);
+    }
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      throw new Error(`mcp: url scheme must be http or https, got ${JSON.stringify(u.protocol.replace(/:$/, ""))}`);
+    }
+    if (u.host === "") throw new Error(`mcp: url has no host: ${JSON.stringify(url)}`);
+    this.#streamURL = url;
+    this.#fetch = opts.fetch ?? ((u2, init) => fetch(u2, init));
     this.#endpointReady = new Promise<void>((res, rej) => {
-      resolveReady = res;
-      rejectReady = rej;
+      this.#resolveReady = res;
+      this.#rejectReady = rej;
     });
-    this.#es = openEventSource(`${this.#base}/sse`);
-    this.#es.addEventListener("endpoint", (e) => {
-      this.#endpoint = String(e.data ?? "");
-      resolveReady();
-    });
-    this.#es.addEventListener("message", (e) => {
-      this.#frames.send(String(e.data ?? ""));
-    });
-    this.#es.addEventListener("error", () => {
-      if (!this.#endpoint) rejectReady(new Error("mcp: sse: stream failed before endpoint"));
+    // A stream that fails while no send is waiting must not surface as an
+    // unhandled rejection; the next send observes it instead.
+    this.#endpointReady.catch(() => {});
+  }
+
+  /** Open the event stream once. */
+  #start(): void {
+    if (this.#reader || this.#closed) return;
+    this.#reader = new EventStreamReader(this.#streamURL, this.#fetch, {
+      onEvent: (type, data) => {
+        if (type === "endpoint") {
+          this.#setEndpoint(data);
+          return;
+        }
+        this.#frames.send(data);
+      },
+      onEnd: (reason, opened) => {
+        this.#rejectReady(new Error(`mcp: sse: ${reason}`));
+        // Once established, a stream that ends takes the session with it:
+        // nothing more can arrive, so waiting callers are released now.
+        if (opened) this.close();
+      },
     });
   }
 
-  async send(msg: unknown): Promise<void> {
-    if (this.#closed) throw new Error("mcp: transport closed");
-    await this.#endpointReady;
-    const ep = this.#endpoint as string;
-    const url = ep.startsWith("http") ? ep : `${this.#base}${ep}`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(msg),
-    });
-    if (!res.ok) {
-      const text = (await res.text()).trim();
-      throw new Error(`mcp: server returned HTTP ${res.status}: ${text || res.statusText}`);
+  #setEndpoint(raw: string): void {
+    if (this.#endpoint) return;
+    try {
+      this.#endpoint = new URL(raw, this.#streamURL).toString();
+      this.#resolveReady();
+    } catch {
+      this.#rejectReady(new Error(`mcp: server announced an invalid endpoint ${JSON.stringify(raw)}`));
     }
   }
 
+  async send(msg: unknown, signal?: AbortSignal): Promise<void> {
+    if (this.#closed) throw new Error("mcp: transport closed");
+    this.#start();
+    await (signal ? raceAbort(this.#endpointReady, signal) : this.#endpointReady);
+    const init: RequestInit = {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(msg),
+    };
+    if (signal) init.signal = signal;
+    const res = await this.#fetch(this.#endpoint as string, init);
+    const raw = await readLimitedText(res.body, maxMessageBytes);
+    if (!res.ok) {
+      throw new Error(`mcp: server returned HTTP ${res.status}: ${raw.trim() || res.statusText}`);
+    }
+    // A server that answers in the POST body anyway is accepted: its reply is
+    // queued exactly as if it had arrived on the stream.
+    const trimmed = raw.trim();
+    if (trimmed !== "" && isJSON(trimmed)) this.#frames.send(trimmed);
+  }
+
   receive(signal?: AbortSignal): Promise<string | null> {
+    this.#start();
     return this.#frames.receive(signal);
   }
 
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#es.close();
+    this.#reader?.close();
+    this.#rejectReady(new Error("mcp: transport closed"));
     this.#frames.close();
   }
+}
+
+/** Whether `s` parses as JSON. */
+function isJSON(s: string): boolean {
+  try {
+    JSON.parse(s);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Settle with `p`, or reject as soon as `signal` aborts. */
+function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(abortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
 }
 
 // ── Streamable HTTP transport (server side) ──────────────────────────────────
@@ -1098,20 +1219,45 @@ export function streamableHTTPTransportAddr(t: Transport): string | null {
 // ── Streamable HTTP transport (client side) ──────────────────────────────────
 
 /**
- * Strips a leading SSE `data:` framing if a server wraps the JSON-RPC reply in
- * an event stream. This package's own server replies with a bare
- * `application/json` body, so this is a defensive accommodation for other
- * spec-compliant peers.
+ * Splits a POST reply body into the JSON-RPC payloads it carries, in order.
+ * This package's own server replies with a bare `application/json` body, which
+ * is one payload; a spec-compliant peer may instead answer with an event
+ * stream, where each event is one payload — the join of its `data:` lines.
+ *
+ * The framing is recognised anywhere in the body, not only at its start:
+ * servers routinely put an `event: message` line ahead of the payload. Every
+ * event is kept, because a server may send notifications or requests on the
+ * stream ahead of the reply. A body that is neither JSON nor a frame is
+ * returned as-is so the dispatch loop reports a parse error against it.
  */
-function normalizeReplyBody(raw: string): string {
+function normalizeReplyBodies(raw: string): string[] {
   const trimmed = raw.trim();
-  if (!trimmed.startsWith("data:")) return trimmed;
-  let out = "";
+  if (trimmed === "") return [];
+  // A JSON-RPC reply is an object, or an array for a batch.
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) return [trimmed];
+
+  const out: string[] = [];
+  let data: string[] | null = null;
+  const flush = (): void => {
+    if (data !== null) {
+      const payload = data.join("\n");
+      if (payload !== "") out.push(payload);
+    }
+    data = null;
+  };
   for (const line of trimmed.split("\n")) {
     const l = line.trim();
-    if (l.startsWith("data:")) out += l.slice("data:".length).trim();
+    // A blank line ends the event.
+    if (l === "") {
+      flush();
+      continue;
+    }
+    // `event:`, `id:`, `retry:` and comments carry no payload.
+    if (l.startsWith("data:")) (data ??= []).push(l.slice("data:".length).trim());
   }
-  return out;
+  const framed = out.length > 0 || data !== null;
+  flush();
+  return framed ? out : [trimmed];
 }
 
 /**
@@ -1184,9 +1330,12 @@ export class StreamableHTTPClientTransport implements Transport {
       const m = raw.trim() || res.statusText;
       throw new Error(`mcp: server returned HTTP ${res.status}: ${m}`);
     }
-    const reply = normalizeReplyBody(raw);
-    if (reply.length === 0) return; // notification (202): nothing to deliver
-    await this.#replies.send(reply, signal);
+    // Every event in the body reaches the dispatch loop, in order: delivering
+    // only the first would hand it a progress notification and drop the reply
+    // queued behind it. An empty body (202 to a notification) delivers nothing.
+    for (const reply of normalizeReplyBodies(raw)) {
+      await this.#replies.send(reply, signal);
+    }
   }
 
   receive(signal?: AbortSignal): Promise<string | null> {

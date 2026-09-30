@@ -15,5 +15,5 @@
     "@galdor/providerset": "workspace:*",
     "zod": "^4.0.0"
   },
-  "version": "0.5.0"
+  "version": "0.6.0"
 }

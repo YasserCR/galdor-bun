@@ -178,7 +178,7 @@ function parseLimit(raw: string | null, fallback: number): number {
   return n > 500 ? 500 : n;
 }
 
-/** Parse a Go-style duration (`500ms`, `2s`, `1us`) to milliseconds, or `undefined`. */
+/** Parse a duration string (`500ms`, `2s`, `1us`) to milliseconds, or `undefined`. */
 function parseDurationMs(raw: string): number | undefined {
   const m = raw.trim().match(/^(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)$/);
   if (!m) return undefined;
@@ -187,7 +187,7 @@ function parseDurationMs(raw: string): number | undefined {
 }
 
 /**
- * Parse the SSE `?interval`: a Go-style duration or a plain millisecond count,
+ * Parse the SSE `?interval`: a duration string or a plain millisecond count,
  * defaulting to `fallbackMs` and floored at {@link MIN_STREAM_INTERVAL_MS}.
  */
 function parseInterval(raw: string | null, fallbackMs: number): number {
@@ -736,16 +736,15 @@ function findSpan(store: Store, runId: string, spanId: string): Span | undefined
 // ── SSE live tail ───────────────────────────────────────────────────────────────
 
 /**
- * Server-Sent Events feed of run summaries as new spans land. Mirrors the
- * oracle's `handleStreamRuns`:
+ * Server-Sent Events feed of run summaries as new spans land:
  *
  *   event: run         data: <run summary JSON>   (one per newly-touched run)
  *   event: heartbeat   data: <unix-ms int>        (every tick, keeps proxies open)
  *
  * A rowid cursor (seeded at the current max) means a freshly-connected client
  * only receives runs touched *after* it connected — the existing runs are
- * already in the static page render. `?interval` sets the cadence (Go-style
- * duration or plain ms; floored at {@link MIN_STREAM_INTERVAL_MS}); the internal
+ * already in the static page render. `?interval` sets the cadence (duration
+ * string or plain ms; floored at {@link MIN_STREAM_INTERVAL_MS}); the internal
  * `?_max-iterations` bounds the loop for tests.
  */
 function sseLiveTail(store: Store, url: URL): Response {

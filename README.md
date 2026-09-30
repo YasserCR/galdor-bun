@@ -60,7 +60,7 @@ unchanged.
 
 | Package | What it provides |
 | --- | --- |
-| `@galdor/core` | The framework: `schema`, `provider`, `tool`, `graph`, `agent`, `store`, `observability`, `eval`, `replay`, `memory`, `embedder`, `council`, `spellbook`, and the scripted `testprovider`. |
+| `@galdor/core` | The framework: `schema`, `provider`, `tool`, `graph`, `agent`, `guardrail`, `store`, `observability`, `eval`, `replay`, `memory`, `embedder`, `council`, `spellbook`, and the scripted `testprovider`. |
 | `@galdor/provider-anthropic` | Anthropic (Claude Messages API) — tool use, vision, extended thinking, structured output. |
 | `@galdor/provider-openai` | OpenAI Chat Completions, plus any OpenAI-compatible backend (Groq, Together, DeepSeek, vLLM, Ollama, …) via `baseURL`. |
 | `@galdor/provider-google` | Google Gemini. |

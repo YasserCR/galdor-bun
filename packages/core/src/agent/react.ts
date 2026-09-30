@@ -14,8 +14,11 @@
  * wiring. {@link run} is the one-shot convenience wrapper around it.
  */
 
+import { createHash } from "node:crypto";
 import { END, Graph, type NodeFunc, type Router, type Runnable, START } from "../graph/index.ts";
+import { checkInput, checkOutput, type InputGuard, type OutputGuard } from "../guardrail/index.ts";
 import type { Provider, Request } from "../provider/index.ts";
+import type { RunContext } from "../runtime/context.ts";
 import { type Message, messageText, Role, systemMessage, userMessage } from "../schema/index.ts";
 import { asToolResultMessages, executeCalls, type Registry } from "../tool/index.ts";
 
@@ -35,6 +38,38 @@ export interface State {
   iterations: number;
   /** Set when the loop stopped at the iteration cap with tool calls pending. */
   stoppedAtIterationCap: boolean;
+  /**
+   * Index into {@link State.messages} up to which input guards have already
+   * run. The model node vets user messages from this mark on and then advances
+   * it, so re-invoking with a carried-over state guards newly appended user
+   * turns exactly once. Omit it (or leave it 0) when seeding a fresh state.
+   */
+  inputGuarded?: number;
+  /**
+   * Fingerprint of `messages.slice(0, inputGuarded)` as it was when input
+   * guards last ran. Maintained by the runtime; leave it out. Carry it over
+   * with the rest of the state (it survives checkpoints and JSON): when the
+   * history no longer matches it — trimmed to a window, reordered or rewritten
+   * between invocations — the mark no longer says which messages were vetted,
+   * so every user message present is vetted again rather than letting a new
+   * turn slip below a stale position. When it is absent the mark is trusted as
+   * is.
+   */
+  inputGuardedDigest?: string;
+}
+
+/**
+ * Fingerprint a conversation prefix, so the model node can tell whether the
+ * messages below the {@link State.inputGuarded} mark are still the ones it
+ * vetted. Returns `""` when the messages cannot be encoded, which makes the
+ * mark trusted as is.
+ */
+function messagesDigest(msgs: Message[]): string {
+  try {
+    return createHash("sha256").update(JSON.stringify(msgs)).digest("hex");
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -68,6 +103,20 @@ export interface Config {
   stopSequences?: string[];
   /** When true, the first model turn must invoke a tool (ToolChoice required). */
   forceToolUse?: boolean;
+  /**
+   * Validate each user message before it first reaches the model: the seed
+   * conversation on the first turn, plus any user messages appended before a
+   * later re-invocation with a carried-over {@link State}. They run in order;
+   * the first veto fails the run with a `BlockError` (see
+   * `@galdor/core/guardrail`). Optional.
+   */
+  inputGuards?: InputGuard[];
+  /**
+   * Validate every assistant message the model produces before it is recorded
+   * or returned. They run in order; the first veto fails the run with a
+   * `BlockError`. Optional.
+   */
+  outputGuards?: OutputGuard[];
 }
 
 function validateConfig(cfg: Config): void {
@@ -108,6 +157,22 @@ export function newReAct(cfg: Config): Runnable<State> {
   const toolDefs = cfg.tools ? cfg.tools.toolDefs() : [];
 
   const modelNode: NodeFunc<State> = async (s, ctx) => {
+    // Vet every user message appended since the inputGuarded mark: the seed
+    // conversation on the first turn, and any user turns the caller added
+    // before re-invoking with a carried-over state. Tool results and assistant
+    // turns are not input, so mid-run turns add nothing to check.
+    // A history rewritten since the last check (trimmed, reordered) no longer
+    // matches the digest, and then every user message present is vetted.
+    const guarded: Pick<State, "inputGuarded" | "inputGuardedDigest"> = { inputGuarded: s.messages.length };
+    if (cfg.inputGuards && cfg.inputGuards.length > 0) {
+      let from = Math.max(0, Math.min(s.inputGuarded ?? 0, s.messages.length));
+      if (s.inputGuardedDigest && s.inputGuardedDigest !== messagesDigest(s.messages.slice(0, from))) from = 0;
+      for (const m of s.messages.slice(from)) {
+        if (m.role === Role.User) await checkInput(cfg.inputGuards, m, ctx);
+      }
+      guarded.inputGuardedDigest = messagesDigest(s.messages);
+    }
+
     const req: Request = { model: cfg.model, messages: s.messages };
     if (toolDefs.length > 0) req.tools = toolDefs;
     if (cfg.temperature !== undefined) req.temperature = cfg.temperature;
@@ -118,12 +183,13 @@ export function newReAct(cfg: Config): Runnable<State> {
     else if (toolDefs.length > 0) req.toolChoice = "auto";
 
     const resp = await cfg.provider.generate(req, ctx);
+    await checkOutput(cfg.outputGuards, resp.message, ctx);
     const messages = [...s.messages, resp.message];
     const iterations = s.iterations + 1;
 
     const calls = resp.message.toolCalls ?? [];
     if (calls.length === 0) {
-      return { ...s, messages, iterations, finalText: messageText(resp.message) };
+      return { ...s, messages, iterations, ...guarded, finalText: messageText(resp.message) };
     }
     if (iterations >= maxIter) {
       // Cap reached with tool calls pending: the router ends this cycle without
@@ -132,11 +198,12 @@ export function newReAct(cfg: Config): Runnable<State> {
         ...s,
         messages,
         iterations,
+        ...guarded,
         stoppedAtIterationCap: true,
         finalText: messageText(resp.message),
       };
     }
-    return { ...s, messages, iterations };
+    return { ...s, messages, iterations, ...guarded };
   };
 
   const toolsNode: NodeFunc<State> = async (s, ctx) => {
@@ -192,7 +259,9 @@ export function seedState(input: string, system: string[] = []): State {
  *
  * @param cfg - Provider, model and loop settings; see {@link Config}.
  * @param input - The user request to answer.
- * @param opts - Optional system prompts and an `AbortSignal` to cancel the run.
+ * @param opts - Optional system prompts, an `AbortSignal` to cancel the run,
+ * and `ctx`, a parent {@link RunContext} whose signal, run id and values the
+ * nested run inherits (an explicit `signal` takes precedence).
  * @returns The assistant's final text answer.
  * @throws MaxIterationsError when the loop was truncated at the iteration cap
  * with tool calls still pending; the partial text is on its `finalText` field.
@@ -205,9 +274,20 @@ export function seedState(input: string, system: string[] = []): State {
  * const answer = await run({ provider, model: "m" }, "capital of Ecuador?");
  * ```
  */
-export async function run(cfg: Config, input: string, opts: { system?: string[]; signal?: AbortSignal } = {}): Promise<string> {
+export async function run(
+  cfg: Config,
+  input: string,
+  opts: { system?: string[]; signal?: AbortSignal; ctx?: RunContext } = {},
+): Promise<string> {
   const r = newReAct(cfg);
-  const final = await r.invoke(seedState(input, opts.system), opts.signal ? { signal: opts.signal } : {});
+  // A caller's context (a node driving this loop) carries its run id and
+  // values into every model call and guard of the nested run.
+  const signal = opts.signal ?? opts.ctx?.signal;
+  const final = await r.invoke(seedState(input, opts.system), {
+    ...(signal ? { signal } : {}),
+    ...(opts.ctx?.runId ? { runId: opts.ctx.runId } : {}),
+    ...(opts.ctx?.values ? { values: opts.ctx.values } : {}),
+  });
   if (final.stoppedAtIterationCap) throw new MaxIterationsError(final.finalText);
   return final.finalText;
 }

@@ -87,13 +87,9 @@ export function newProvider(cfg: Config): Provider {
       // Bedrock resolves credentials from the AWS chain; region is required and
       // has no static API key concept, so apiKey / baseURL are ignored.
       //
-      // Limitation vs. the Go oracle: Go delegates to the AWS SDK's
-      // LoadDefaultConfig, which also resolves the region from a profile in
-      // ~/.aws/config. This adapter only reads Config.region and the
-      // AWS_REGION / AWS_DEFAULT_REGION env vars — a region set solely in
-      // ~/.aws/config is not picked up here. Export AWS_REGION to bridge the
-      // gap; parsing the shared config INI is out of scope for providerset (the
-      // oracle does not parse it directly either).
+      // Only Config.region and the AWS_REGION / AWS_DEFAULT_REGION env vars
+      // are read: a region set solely in a profile in ~/.aws/config is not
+      // picked up. Export AWS_REGION in that case.
       const region = cfg.region || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || "";
       if (region === "") {
         throw new Error("providerset: bedrock needs a region (set Config.region or $AWS_REGION)");
@@ -107,7 +103,9 @@ export function newProvider(cfg: Config): Provider {
     const baseURL = cfg.baseURL && cfg.baseURL.trim() !== "" ? cfg.baseURL : aliasBase;
     // The OpenAI adapter rejects an empty key; self-hosted aliases don't need one.
     const apiKey = cfg.apiKey && cfg.apiKey.trim() !== "" ? cfg.apiKey : noAuth.has(name) ? "no-key" : "";
-    return newOpenAI({ apiKey, baseURL, ...timeout });
+    // The alias names the party that answers, so errors and traces read
+    // "groq: ..." rather than "openai: ...".
+    return newOpenAI({ name, apiKey, baseURL, ...timeout });
   }
 
   throw new Error(`providerset: unknown provider ${JSON.stringify(cfg.provider)}`);
@@ -124,9 +122,8 @@ export function fromEnv(): Provider {
   const provider = (process.env.LLM_PROVIDER ?? "").trim();
   if (provider === "") throw new Error("providerset: LLM_PROVIDER is not set");
 
-  // A malformed LLM_HTTP_TIMEOUT is a hard error (matching the oracle's
-  // FromEnv), not a silent default. The wrapped message never carries the
-  // API key.
+  // A malformed LLM_HTTP_TIMEOUT is a hard error, not a silent default. The
+  // wrapped message never carries the API key.
   let timeoutMs = 0;
   const rawTimeout = (process.env.LLM_HTTP_TIMEOUT ?? "").trim();
   if (rawTimeout !== "") {
@@ -146,8 +143,8 @@ export function fromEnv(): Provider {
 }
 
 /**
- * Milliseconds per unit accepted in a Go-style duration string. Mirrors the
- * unit table of Go's `time.ParseDuration` (both micro-second spellings).
+ * Milliseconds per unit accepted in a duration string (both micro-second
+ * spellings).
  */
 const durationUnitMs: Readonly<Record<string, number>> = {
   ns: 1e-6,
@@ -161,7 +158,7 @@ const durationUnitMs: Readonly<Record<string, number>> = {
 };
 
 /**
- * Parse a Go-style duration string (as accepted by `time.ParseDuration`) into
+ * Parse a duration string into
  * milliseconds, e.g. `"500ms"`, `"2m"`, `"1h"`, `"1.5s"`, compounds like
  * `"1h30m"`. Returns `undefined` when `raw` is not a valid duration so callers
  * can fall back to another interpretation.
@@ -195,13 +192,13 @@ function parseGoDuration(raw: string): number | undefined {
 }
 
 /**
- * Parse `LLM_HTTP_TIMEOUT` into milliseconds. Accepts a Go-style duration string
+ * Parse `LLM_HTTP_TIMEOUT` into milliseconds. Accepts a duration string
  * (`"500ms"`, `"30s"`, `"2m"`, `"1h"`, `"1.5s"`, compounds like `"1h30m"`), or a
  * bare integer interpreted as seconds for shell scripts that export raw numbers.
  *
- * Returns `0` only when `raw` is empty (unset). Matches the oracle's
- * `parseTimeout`: a genuinely malformed value throws rather than silently
- * defaulting, and a non-positive duration is rejected.
+ * Returns `0` only when `raw` is empty (unset). A genuinely malformed value
+ * throws rather than silently defaulting, and a non-positive duration is
+ * rejected.
  *
  * @param raw - The raw environment value (leading/trailing space is trimmed).
  * @returns The timeout in milliseconds, or `0` when unset.
@@ -211,7 +208,7 @@ export function parseTimeoutMs(raw: string): number {
   const s = raw.trim();
   if (s === "") return 0;
 
-  // Prefer a Go-style duration; fall back to a bare integer (seconds).
+  // Prefer a duration string; fall back to a bare integer (seconds).
   let ms = parseGoDuration(s);
   if (ms === undefined) {
     if (!/^[+-]?\d+$/.test(s)) {

@@ -170,6 +170,16 @@ export interface ToolCall {
   name: string;
   /** Invocation arguments as already-parsed JSON. */
   arguments: JSONValue;
+  /**
+   * Opaque token some providers attach to a call and require back, unchanged,
+   * when the call is replayed with its result. Gemini 3 sends one as
+   * `thoughtSignature` on the `functionCall` parts of a turn (with parallel
+   * calls, only the first carries it) and rejects a follow-up request whose
+   * signed `functionCall` comes back without it. Absent for calls and
+   * providers that have none; callers that persist a conversation must persist
+   * it with the call.
+   */
+  signature?: string;
 }
 
 // ── Cache control ────────────────────────────────────────────────────────────

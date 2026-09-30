@@ -176,7 +176,7 @@ describe("BedrockProvider.generate", () => {
 
   test("pre-flight rejects an unsupported responseFormat instead of silently dropping it", async () => {
     // Bedrock's Converse has no structured-output mode, so a responseFormat must
-    // surface as "unsupported" (the oracle's behavior) rather than be dropped.
+    // surface as "unsupported" rather than be dropped.
     const p = newBedrock({ ...CREDS, baseURL: "http://127.0.0.1:1" });
     await expect(
       p.generate({

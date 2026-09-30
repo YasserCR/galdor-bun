@@ -1,6 +1,6 @@
 {
   "name": "@galdor/providerset",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "description": "Centralized provider factory for galdor-bun: construct any provider by name (incl. OpenAI-compatible aliases) or from the environment.",
   "author": {

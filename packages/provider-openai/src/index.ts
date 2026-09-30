@@ -47,6 +47,14 @@ export interface Config {
    * DeepSeek, vLLM, Ollama, ...). The /v1 segment is part of the baseURL.
    */
   baseURL?: string;
+  /**
+   * Identifier this provider reports from `name()` and carries as `provider` on
+   * every {@link APIError} it throws, and so on trace attributes. Defaults to
+   * `"openai"`. Set it alongside `baseURL` when pointing at an OpenAI-compatible
+   * gateway (`"openrouter"`, `"groq"`, ...) so errors and traces name the party
+   * that actually answered.
+   */
+  name?: string;
   /** Sent as openai-organization when non-empty. */
   organization?: string;
   /** Sent as openai-project when non-empty. */
@@ -76,6 +84,7 @@ export interface Config {
  */
 export class OpenAIProvider implements Provider {
   readonly #apiKey: string;
+  readonly #name: string;
   readonly #baseURL: string;
   readonly #organization: string;
   readonly #project: string;
@@ -89,6 +98,7 @@ export class OpenAIProvider implements Provider {
   constructor(cfg: Config) {
     if (!cfg.apiKey || cfg.apiKey.trim() === "") throw new Error("openai: apiKey is required");
     this.#apiKey = cfg.apiKey;
+    this.#name = cfg.name?.trim() || PROVIDER_NAME;
     this.#baseURL = (cfg.baseURL || DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.#organization = cfg.organization ?? "";
     this.#project = cfg.project ?? "";
@@ -96,9 +106,18 @@ export class OpenAIProvider implements Provider {
     this.#timeoutMs = cfg.timeoutMs ?? 60_000;
   }
 
-  /** @returns The provider's stable identifier, `"openai"`. */
+  /** @returns {@link Config.name} when one was set, and `"openai"` otherwise. */
   name(): string {
-    return PROVIDER_NAME;
+    return this.#name;
+  }
+
+  /**
+   * Whether the endpoint takes the token cap as `max_completion_tokens`. OpenAI's
+   * own API does, and its newer models reject `max_tokens`; every other endpoint
+   * that speaks this API is sent `max_tokens`.
+   */
+  #completionTokens(): boolean {
+    return this.#baseURL.toLowerCase().startsWith("https://api.openai.com/");
   }
 
   /** @returns The feature set this adapter supports. */
@@ -140,14 +159,14 @@ export class OpenAIProvider implements Provider {
   async generate(req: Request, ctx?: RunContext): Promise<Response> {
     const capErr = validateRequest(this.capabilities(), req);
     if (capErr) throw capErr;
-    const wire = buildRequest(req, false);
+    const wire = buildRequest(req, false, this.#completionTokens());
     const res = await fetchWithHeaderTimeout(
       `${this.#baseURL}/chat/completions`,
       { method: "POST", headers: this.#headers(), body: JSON.stringify(wire) },
       this.#timeoutMs,
       ctx?.signal,
     );
-    if (Math.floor(res.status / 100) !== 2) throw await normalizeHTTPError(res);
+    if (Math.floor(res.status / 100) !== 2) throw await normalizeHTTPError(res, this.#name);
 
     const raw = new Uint8Array(await res.arrayBuffer());
     let body: ChatResponse;
@@ -157,7 +176,7 @@ export class OpenAIProvider implements Provider {
       throw classify(
         new APIError({
           kind: "server",
-          provider: PROVIDER_NAME,
+          provider: this.#name,
           statusCode: res.status,
           message: `decode response: ${(e as Error).message}`,
         }),
@@ -174,12 +193,14 @@ export class OpenAIProvider implements Provider {
    * @returns An async iterable of provider events ending in MessageStop.
    * @throws {APIError} When the initial response is non-2xx or an in-stream
    * error frame is received (surfaced while iterating).
+   * @throws {Error} When a 2xx response carries no event stream (surfaced while
+   * iterating); the message holds the start of the body.
    */
   stream(req: Request, ctx?: RunContext): AsyncIterable<Event> {
     const capErr = validateRequest(this.capabilities(), req);
     if (capErr) throw capErr;
-    const wire = buildRequest(req, true);
-    return streamChat(`${this.#baseURL}/chat/completions`, this.#headers(), wire, ctx?.signal, this.#timeoutMs);
+    const wire = buildRequest(req, true, this.#completionTokens());
+    return streamChat(`${this.#baseURL}/chat/completions`, this.#headers(), wire, ctx?.signal, this.#timeoutMs, this.#name);
   }
 }
 

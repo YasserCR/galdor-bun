@@ -54,9 +54,13 @@ assistantMessage("It's 21°C.")
 `ToolCall.arguments` and `ToolDef.schema` are `JSONValue`, not JSON strings. The provider adapter parses on the way in, so you never call `JSON.parse` on them and never re-serialise to inspect them.
 
 ```ts
-interface ToolCall { id: string; name: string; arguments: JSONValue }
+interface ToolCall { id: string; name: string; arguments: JSONValue; signature?: string }
 interface ToolDef  { name: string; description: string; schema: JSONValue }
 ```
+
+### Keep a call's signature with the call
+
+Some providers attach an opaque token to a tool call and require it back, unchanged, when the call is sent again with its result. Gemini 3 does this for the tool calls of a turn (with parallel calls, only the first carries a token), and rejects the follow-up request if a signed call comes back without it. The adapter puts the token in `ToolCall.signature` and sends it back for you. If you store conversations and load them later, store `signature` with the call. For every other provider, the field is not set.
 
 ## Content parts
 

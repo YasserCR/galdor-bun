@@ -56,6 +56,13 @@ client.close();
 `StreamableHTTPClientTransport.create(url, { fetch })` accepts a custom `fetch`
 for auth, proxies, or retries.
 
+For a server that speaks the older HTTP+SSE transport, use
+`new SSEClientTransport(streamURL, { fetch })` with the full URL of the event
+stream, exactly as the server publishes it (`https://mcp.example.com/sse`,
+including any query string). The transport opens that stream and POSTs to the
+endpoint the server announces; the `fetch` you pass is used for both, so an
+`Authorization` header it adds reaches the stream and every request.
+
 ## License
 
 Apache-2.0

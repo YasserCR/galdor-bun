@@ -28,6 +28,7 @@ Reach each concern through its own entry point:
 | `@galdor/core/tool` | `defineTool`, `Registry`, `executeCalls` |
 | `@galdor/core/graph` | `Graph` builder, `Runnable`, checkpoints, interrupts, hooks |
 | `@galdor/core/agent` | ReAct and plan-and-execute agents |
+| `@galdor/core/guardrail` | Input/output guards: deterministic and LLM-as-judge |
 | `@galdor/core/council` | Supervisor and swarm multi-agent orchestration |
 | `@galdor/core/store` | SQLite span store (dual-runtime driver) |
 | `@galdor/core/observability` | `setupTracing`, span instrumentation, exporter |

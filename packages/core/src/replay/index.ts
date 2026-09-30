@@ -278,7 +278,9 @@ function normTool(t: ToolDef): Record<string, unknown> {
 }
 
 function normToolCall(tc: ToolCall): Record<string, unknown> {
-  return { id: tc.id, name: tc.name, arguments: tc.arguments ?? null };
+  const o: Record<string, unknown> = { id: tc.id, name: tc.name, arguments: tc.arguments ?? null };
+  if (tc.signature) o.signature = tc.signature;
+  return o;
 }
 
 function short(fp: string): string {
@@ -424,6 +426,7 @@ export class ReplayProvider implements Provider {
           id: tc.id,
           name: tc.name,
           argumentsDelta: JSON.stringify(tc.arguments ?? {}),
+          ...(tc.signature ? { signature: tc.signature } : {}),
         },
       };
     }

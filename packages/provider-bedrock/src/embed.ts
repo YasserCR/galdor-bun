@@ -48,7 +48,7 @@ function defaultBaseURL(region: string): string {
 /**
  * Classify a model id into its embedding family, or throw for an id that is
  * neither a Titan nor a Cohere embedding model. Rejecting unknown ids at
- * construction (rather than silently treating them as Titan) matches the oracle.
+ * construction is safer than silently treating them as Titan.
  */
 function embeddingFamily(model: string): Family {
   if (model.startsWith("cohere.embed")) return "cohere";
@@ -179,8 +179,8 @@ export class BedrockEmbedder implements Embedder {
   /**
    * POST a signed InvokeModel request and return the decoded JSON body, retrying
    * transient failures (429, 5xx, network/timeout) with exponential backoff.
-   * The oracle inherits the AWS SDK's retryer; this reproduces that resilience
-   * for the raw-fetch path. Each attempt is freshly signed so rotating
+   * This gives the raw-fetch path the resilience the AWS SDK's retryer gives
+   * its clients. Each attempt is freshly signed so rotating
    * credentials keep working.
    */
   async #invoke(body: string, signal?: AbortSignal): Promise<unknown> {

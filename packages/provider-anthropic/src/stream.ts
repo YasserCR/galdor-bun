@@ -6,8 +6,10 @@
  * ({@link EventType.MessageStart}, {@link EventType.ContentDelta},
  * {@link EventType.ToolCallDelta}, {@link EventType.MessageStop}). The bytes
  * arrive in arbitrary chunks, so the reader buffers and splits on the blank-line
- * delimiter that separates SSE messages. Consume the result with `for await`, or
- * fold it back into a single Response with `collectStream`.
+ * delimiter that separates SSE messages. A 2xx body that carries no SSE frame
+ * at all (a plain message, an error envelope, an HTML page) fails with the start
+ * of the body instead of reading as an empty answer. Consume the result with
+ * `for await`, or fold it back into a single Response with `collectStream`.
  */
 
 import { type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
@@ -118,7 +120,8 @@ function normalizeStopReason(s: string | undefined): StopReason {
  * @param signal - Optional abort signal to cancel the in-flight request.
  * @returns An async generator of provider events, ending with a MessageStop.
  * @throws {APIError} When the response status is not 2xx (see {@link normalizeHTTPError}).
- * @throws {Error} When a 2xx response unexpectedly carries no body.
+ * @throws {Error} When a 2xx response carries no body, or a body without a
+ * single SSE frame (the message holds the start of that body).
  * @example
  * for await (const ev of streamMessages(url, headers, wire, signal)) {
  *   if (ev.type === EventType.ContentDelta) process.stdout.write(ev.contentDelta);
@@ -146,20 +149,25 @@ export async function* streamMessages(
   const usage = emptyUsage();
   const reasoning: Reasoning = { thinking: "", signature: "" };
   let model = "";
-  // Empty until a message_delta reports one; passed through as-is, matching the
-  // oracle (a stream that ends without a stop_reason emits an empty reason).
+  // Empty until a message_delta reports one; passed through as-is (a stream
+  // that ends without a stop_reason emits an empty reason).
   let stopReason = "" as StopReason;
 
   const decoder = new TextDecoder();
+  const witness = new StreamWitness();
   let buffer = "";
 
   for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
     buffer += decoder.decode(chunk, { stream: true });
-    // SSE messages are separated by a blank line.
-    let sep: number;
-    while ((sep = buffer.indexOf("\n\n")) !== -1) {
-      const rawEvent = buffer.slice(0, sep);
-      buffer = buffer.slice(sep + 2);
+    // SSE messages are separated by a blank line. Accept both LF and CRLF
+    // framing, so a gateway or proxy that re-emits the stream with \r\n
+    // boundaries parses cleanly.
+    let m: RegExpExecArray | null;
+    while ((m = FRAME_BOUNDARY.exec(buffer)) !== null) {
+      const rawEvent = buffer.slice(0, m.index);
+      buffer = buffer.slice(m.index + m[0].length);
+      FRAME_BOUNDARY.lastIndex = 0;
+      witness.observe(rawEvent);
       const data = parseDataLine(rawEvent);
       if (data === undefined) continue;
       // handleEvent throws on a mid-stream `error` frame; the throw propagates
@@ -173,8 +181,76 @@ export async function* streamMessages(
     }
   }
 
+  // A connection closed without a blank line after the final frame still
+  // delivers that frame, so the closing message_delta (stop reason, usage) is
+  // not dropped.
+  buffer += decoder.decode();
+  witness.observe(buffer);
+  const tail = parseDataLine(buffer);
+  if (tail !== undefined) {
+    yield* handleEvent(
+      tail,
+      { toolIndex, usage, reasoning },
+      (m) => (model = m),
+      (sr) => (stopReason = sr),
+    );
+  }
+
+  // A 2xx that carried no stream at all is a failure with the body in it, not
+  // an empty answer.
+  const stray = witness.noStream();
+  if (stray !== undefined) throw noStreamError(stray);
+
   const message = reasoningMessage(reasoning);
   yield { type: EventType.MessageStop, stopReason, usage, model, ...(message ? { message } : {}) };
+}
+
+/** A blank line between SSE frames, under LF or CRLF line endings. */
+const FRAME_BOUNDARY = /\r?\n\r?\n/g;
+
+/** Caps how much of a non-SSE body is kept for the error. */
+const STRAY_LIMIT = 240;
+
+/**
+ * Watches the lines of a response body: counts the SSE `event:`/`data:` frames and keeps
+ * the start of whatever arrived that was not SSE at all, so a 2xx body with no
+ * stream in it can fail with that body in the message.
+ */
+class StreamWitness {
+  #frames = 0;
+  #stray = "";
+
+  /** Fold one block of raw body text into the tally. */
+  observe(block: string): void {
+    for (const raw of block.split("\n")) {
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      if (line === "" || line.startsWith(":")) continue;
+      if (line.startsWith("event:") || line.startsWith("data:")) {
+        this.#frames++;
+        continue;
+      }
+      if (line.startsWith("id:") || line.startsWith("retry:")) continue;
+      this.#keepStray(line);
+    }
+  }
+
+  /** @returns The start of the body when it held no SSE frame, else `undefined`. */
+  noStream(): string | undefined {
+    return this.#frames > 0 ? undefined : this.#stray.trim();
+  }
+
+  #keepStray(line: string): void {
+    if (this.#stray.length >= STRAY_LIMIT) return;
+    if (this.#stray.length > 0) this.#stray += " ";
+    const room = STRAY_LIMIT - this.#stray.length;
+    this.#stray += line.length > room ? `${line.slice(0, room)}…` : line;
+  }
+}
+
+/** Describe a successful response that was not a stream. */
+function noStreamError(body: string): Error {
+  if (body === "") return new Error("anthropic: the endpoint answered without a stream and with an empty body");
+  return new Error(`anthropic: the endpoint answered without a stream: ${body}`);
 }
 
 /**
@@ -187,7 +263,8 @@ export async function* streamMessages(
  */
 function parseDataLine(rawEvent: string): SSEEvent | undefined {
   const dataParts: string[] = [];
-  for (const line of rawEvent.split("\n")) {
+  for (const raw of rawEvent.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw; // strip CR under CRLF framing
     if (line.startsWith("data:")) dataParts.push(line.slice(5).trimStart());
   }
   if (dataParts.length === 0) return undefined;
@@ -253,7 +330,7 @@ function* handleEvent(
       if (ev.delta?.stop_reason) setStop(normalizeStopReason(ev.delta.stop_reason));
       if (ev.usage?.output_tokens) state.usage.outputTokens = ev.usage.output_tokens;
       // Anthropic can also report input_tokens here (not just at message_start);
-      // track the latest so the terminal event carries them, matching the oracle.
+      // track the latest so the terminal event carries them.
       if (ev.usage?.input_tokens) state.usage.inputTokens = ev.usage.input_tokens;
       foldCacheUsage(state.usage, ev.usage);
       break;

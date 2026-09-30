@@ -267,8 +267,13 @@ function responseFormatToWire(rf: Request["responseFormat"]): WireRespFormat | u
  * `max_completion_tokens` while `temperature` and `top_p` are dropped (those
  * models reject them).
  *
+ * The token cap goes as `max_completion_tokens` when `completionTokens` is set
+ * (OpenAI's own API, whose newer models reject `max_tokens`) and as `max_tokens`
+ * otherwise (OpenAI-compatible gateways).
+ *
  * @param req - The provider-neutral galdor request to translate.
  * @param stream - When true, request a streamed response with usage included.
+ * @param completionTokens - Send the token cap as `max_completion_tokens`.
  * @returns The wire-ready {@link ChatRequest}.
  * @throws {Error} When `req.model` is empty, or a message contains an unknown
  * role or unsupported content type.
@@ -277,11 +282,14 @@ function responseFormatToWire(rf: Request["responseFormat"]): WireRespFormat | u
  * const wire = buildRequest({ model: "gpt-4o-mini", messages }, false);
  * ```
  */
-export function buildRequest(req: Request, stream: boolean): ChatRequest {
+export function buildRequest(req: Request, stream: boolean, completionTokens = false): ChatRequest {
   if (req.model === "") throw invalidRequest("openai: model is required");
 
   const out: ChatRequest = { model: req.model, messages: req.messages.map(messageToWire) };
-  if (req.maxTokens !== undefined) out.max_tokens = req.maxTokens;
+  if (req.maxTokens !== undefined) {
+    if (completionTokens) out.max_completion_tokens = req.maxTokens;
+    else out.max_tokens = req.maxTokens;
+  }
   if (req.temperature !== undefined) out.temperature = req.temperature;
   if (req.topP !== undefined) out.top_p = req.topP;
   // Only emit `stop` when non-empty; an empty array is a no-op some backends reject.
@@ -311,8 +319,10 @@ export function buildRequest(req: Request, stream: boolean): ChatRequest {
     // o-series reasoning models reject max_tokens (use max_completion_tokens)
     // and reject temperature / top_p. Move and drop them so the request is
     // accepted.
-    if (out.max_tokens !== undefined) out.max_completion_tokens = out.max_tokens;
-    delete out.max_tokens;
+    if (out.max_tokens !== undefined) {
+      out.max_completion_tokens = out.max_tokens;
+      delete out.max_tokens;
+    }
     delete out.temperature;
     delete out.top_p;
   }

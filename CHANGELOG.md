@@ -11,6 +11,138 @@ hygiene (docs, build metadata).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-09-29
+
+### Added
+
+- **`@galdor/core/guardrail`: input/output guardrails.** Named policy checks
+  that vet messages around the model call. A guard vetoes a message by
+  throwing; the run fails with a `BlockError` carrying the guard's name, its
+  `kind` and the original error on `cause`.
+  - `defineInputGuard` / `defineOutputGuard` build deterministic guards
+    (regex, denylist, schema checks) from a plain function.
+  - `llmJudge` is an LLM-as-judge guard that makes its own model call to vote
+    `ALLOW` / `BLOCK`. It sees the message's content plus a rendering of its
+    tool calls — never the model's reasoning — skips the model call when
+    there is nothing to judge, reads replies negation-aware ("Not allowed",
+    "isn't allowed" or "nothing allowed" never count as an allow) and fails
+    closed on anything ambiguous (`JudgeBlockedError`).
+  - A guard that cannot evaluate a message (the judge's provider failed)
+    still fails the run, but with `GuardEvalError`, so outages are not
+    counted as policy blocks. `isBlocked`, `isEvalFailed` and
+    `findBlockError` look through the `cause` chain, so they work on the
+    error a graph run throws.
+- **Agents take guards through config.** ReAct and Plan-and-Execute accept
+  `inputGuards` / `outputGuards`. ReAct checks each user message once before
+  it first reaches the model — including messages appended to a carried-over
+  `State` between invocations, tracked by `State.inputGuarded` and
+  `State.inputGuardedDigest`; a history trimmed, reordered or rewritten
+  between invocations is detected and its user messages are vetted again —
+  and every assistant message. Plan-and-Execute checks the request before the planner,
+  every executor assistant turn and the final answer.
+- **`ToolCall.signature` / `ToolCallDelta.signature`.** An opaque token some
+  providers attach to a tool call and require back with its result.
+  `@galdor/provider-google` fills it from Gemini's `thoughtSignature` and
+  sends it back on the same `functionCall` part when the history is replayed;
+  without it Gemini 3 rejects the next request
+  (`400 Function call is missing a thought_signature`), so a thread that used
+  a tool once could not continue. `collectStream` and replay keep it.
+  Persist it with the call if you store conversations.
+- **`@galdor/provider-openai`: `Config.name`.** Names the party behind an
+  OpenAI-compatible `baseURL` (for example `"openrouter"`). It is returned by
+  `name()` and carried as `provider` on every `APIError`, and so on trace
+  attributes. Defaults to `"openai"`.
+- **`@galdor/mcp`: `SSEClientTransport` accepts `{ fetch }`.** The same
+  function opens the event stream and POSTs every frame, so an
+  `Authorization` header it adds reaches both.
+- **`@galdor/core/graph`: `RunOptions.values`.** Seeds `ctx.values` for every
+  node of a run, so a node that drives a nested runnable can pass its own
+  values down. `@galdor/core/agent` `run` takes an optional `ctx` for the
+  same purpose.
+
+### Fixed
+
+- **`@galdor/mcp`: Streamable HTTP replies framed as SSE.** The reply is
+  recognised as an event stream even when it does not open with `data:` —
+  most servers put an `event: message` line first — and successive `data:`
+  lines of one event are joined with a newline. Every event of the reply now
+  reaches the client: a server that sends a notification ahead of the reply
+  no longer leaves the call waiting out its full deadline for a reply that
+  had already arrived.
+- **`@galdor/mcp`: `SSEClientTransport`.**
+  - When the server ends the stream (a restart, a proxy dropping an idle
+    connection), the transport closes: `receive` returns `null` and pending
+    calls fail at once instead of waiting out their deadline. A last event
+    not followed by a blank line is still delivered.
+  - A server that answers a POST with the JSON-RPC reply in the body is
+    accepted; the call used to wait for a reply that had already arrived.
+  - A server that refuses the stream (`401`) fails `send` with the status and
+    body instead of a generic error, on every runtime: the stream is always
+    read with `fetch`, never with a native `EventSource`, which hid the
+    status and could reconnect silently into a new session.
+  - The stream opens on first use, not in the constructor. A relative
+    endpoint announced by the server resolves against the stream URL, and an
+    empty `endpoint` event is ignored instead of sending POSTs to the stream
+    URL. A failed stream with no pending `send` no longer raises an
+    unhandled rejection, and `send` honours its `AbortSignal` while waiting
+    for the endpoint.
+- **`@galdor/provider-anthropic`: whitespace-only text is treated as blank.**
+  Text parts, system messages and tool results made only of whitespace are
+  left out like empty ones, and a user message with nothing else is reported
+  locally as `InvalidRequestError`. Text with content is still sent verbatim.
+- **`@galdor/provider-anthropic`: CRLF streams and an unterminated last
+  frame.** Frames were split on `\n\n` only, and whatever followed the last
+  blank line was discarded, so a stream re-emitted with `\r\n` line endings
+  (by a proxy or gateway) read as an empty answer with no error, and a
+  closing `message_delta` without a trailing blank line lost the stop reason
+  and usage.
+- **Plan-and-Execute: guards and provider calls of each step see the run's
+  context.** The executor received only the cancellation signal, so an
+  executor turn ran with an empty `runId` and none of the run's `values`,
+  unlike the planner input and the final answer.
+- **`@galdor/provider-anthropic`: no empty text blocks.** Blank text parts,
+  blank system messages and the empty result of a tool that returns nothing
+  are left out; the API used to reject the whole turn with
+  `messages.N.content.0.text.text: Field required`, which an assistant turn
+  with tool calls and no prose produced. A message with nothing to send is
+  reported locally as `InvalidRequestError`.
+- **`@galdor/provider-openai`: the token cap goes as `max_completion_tokens`
+  to OpenAI itself.** OpenAI's newer models reject `max_tokens`. Requests to
+  `https://api.openai.com/` send `max_completion_tokens`; every other
+  `baseURL` keeps `max_tokens`.
+- **`@galdor/provider-openai`: gateway error causes are kept.** An error's
+  `error.metadata` (where OpenRouter puts the upstream provider and its raw
+  response) is appended to the message, a body that is not an error envelope
+  is kept (truncated) instead of a bare `HTTP 502`, and a numeric
+  `error.code` no longer loses the message or the classification.
+- **Anthropic, Google and OpenAI providers: a 2xx that is not a stream is an
+  error.** A plain JSON reply, an error envelope or an HTML page answered to a
+  streaming request used to read as an empty answer. The stream now fails
+  with the start of the body in the message.
+
+### Changed
+
+- **Breaking — `@galdor/mcp`: `SSEClientTransport` takes the stream URL as
+  given.** It used to append `/sse` to a base URL, which made a server whose
+  stream lives at another path unreachable and broke URLs carrying a query
+  string (`?key=abc` became `?key=abc/sse`). Pass the full stream URL now:
+  `new SSEClientTransport("https://host/sse")` where you used to write
+  `new SSEClientTransport("https://host")`. A URL that is not absolute
+  `http`/`https` with a host throws at construction.
+- **`@galdor/providerset`: an OpenAI-compatible alias reports its own name.**
+  `groq`, `together`, `mistral`, `minimax`, `deepseek`, `vllm` and `ollama`
+  set the OpenAI adapter's `name` to the alias, so `name()`, error messages
+  and trace attributes read `groq` instead of `openai`. Code that compared
+  `name()` against `"openai"` for these aliases must compare against the
+  alias.
+- `@galdor/core/replay`: the prompt fingerprint includes a tool call's
+  `signature`. Recordings made before this release carry no signatures, so
+  their fingerprints are unchanged.
+- `@galdor/core/eval` `llmJudge` shares its judge call with the guardrail
+  judge. API and scoring are unchanged; the misconfiguration messages now
+  read `llm_judge: judge provider is nil` / `llm_judge: judge model is empty`.
+- A Plan-and-Execute step failure keeps what the executor threw on `cause`.
+
 ## [0.5.0] - 2026-07-21
 
 ### Added

@@ -27,5 +27,6 @@ const bedrock = newProvider({ provider: "bedrock", region: "us-east-1" });
 const provider = fromEnv();
 ```
 
-An explicit `baseURL` overrides an alias's default endpoint. The provider name is
-case-insensitive and trimmed.
+An explicit `baseURL` overrides an alias's default endpoint. An alias is also the
+provider's name: `name()`, error messages and trace attributes read `groq`, not
+`openai`. The provider name is case-insensitive and trimmed.

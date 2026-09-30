@@ -125,7 +125,7 @@ describe("Client <-> Server over an in-memory transport", () => {
     await serveDone;
   });
 
-  test("an empty tool name is method-not-found (-32601), matching the oracle", async () => {
+  test("an empty tool name is method-not-found (-32601)", async () => {
     const { client, serveDone, stop } = connect();
     await client.initialize();
     await expect(client.call("", {})).rejects.toMatchObject({ code: -32601 });

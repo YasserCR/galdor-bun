@@ -1,6 +1,6 @@
 {
   "name": "@galdor/core",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "description": "galdor-bun core: schema, provider, tool, graph, agent, observability.",
   "author": {
@@ -51,6 +51,11 @@
       "bun": "./src/agent/index.ts",
       "types": "./dist/agent/index.d.ts",
       "import": "./dist/agent/index.js"
+    },
+    "./guardrail": {
+      "bun": "./src/guardrail/index.ts",
+      "types": "./dist/guardrail/index.d.ts",
+      "import": "./dist/guardrail/index.js"
     },
     "./store": {
       "bun": "./src/store/index.ts",

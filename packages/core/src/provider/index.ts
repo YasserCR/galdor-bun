@@ -148,6 +148,13 @@ export interface ToolCallDelta {
   name: string;
   /** Appended to the running raw-JSON arguments by the consumer. */
   argumentsDelta: string;
+  /**
+   * The provider's opaque token for this call when it has one (see
+   * {@link ToolCall.signature}). Set on the first delta of the call, or on
+   * whichever delta the provider attached it to; consumers keep the last
+   * non-empty value.
+   */
+  signature?: string;
 }
 
 /**
@@ -211,6 +218,7 @@ interface ToolBuilder {
   id: string;
   name: string;
   args: string;
+  signature: string;
 }
 
 /**
@@ -253,12 +261,13 @@ export async function collectStream(stream: AsyncIterable<Event>): Promise<Respo
         if (!d || d.id === "") continue;
         let tb = toolByID.get(d.id);
         if (!tb) {
-          tb = { id: d.id, name: "", args: "" };
+          tb = { id: d.id, name: "", args: "", signature: "" };
           toolByID.set(d.id, tb);
           toolOrder.push(d.id);
         }
         if (d.name) tb.name = d.name;
         if (d.argumentsDelta) tb.args += d.argumentsDelta;
+        if (d.signature) tb.signature = d.signature;
         break;
       }
       case EventType.MessageStop:
@@ -279,7 +288,9 @@ export async function collectStream(stream: AsyncIterable<Event>): Promise<Respo
 
   const toolCalls: ToolCall[] = toolOrder.map((id) => {
     const tb = toolByID.get(id)!;
-    return { id: tb.id, name: tb.name, arguments: tb.args === "" ? {} : JSON.parse(tb.args) };
+    const call: ToolCall = { id: tb.id, name: tb.name, arguments: tb.args === "" ? {} : JSON.parse(tb.args) };
+    if (tb.signature !== "") call.signature = tb.signature;
+    return call;
   });
 
   const message: Message = { role: Role.Assistant, content };

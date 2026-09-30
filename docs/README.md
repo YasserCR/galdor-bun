@@ -30,6 +30,7 @@ One page per idea. Each covers what it's for, the API you'll actually type, and 
 **Orchestration**
 
 - [Council](concepts/council.md) — supervisor and swarm multi-agent patterns.
+- [Guardrail](concepts/guardrail.md) — input and output guards, deterministic and LLM-as-judge.
 
 **Knowing it works**
 
@@ -70,6 +71,6 @@ Or take the namespaces from the root, whichever reads better in your codebase:
 import { tool, agent } from "@galdor/core";
 ```
 
-Subpaths: `schema`, `provider`, `tool`, `graph`, `agent`, `council`, `memory`, `embedder`, `store`, `observability`, `eval`, `replay`, `spellbook`, `testprovider`. Note the root namespace for `eval` is `evaluation`, since `eval` is a reserved word.
+Subpaths: `schema`, `provider`, `tool`, `graph`, `agent`, `guardrail`, `council`, `memory`, `embedder`, `store`, `observability`, `eval`, `replay`, `spellbook`, `testprovider`. Note the root namespace for `eval` is `evaluation`, since `eval` is a reserved word.
 
 Providers, memory backends and protocol adapters live in their own packages — see the [package reference](../packages/) — so you install only what you call.

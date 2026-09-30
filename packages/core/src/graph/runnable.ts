@@ -71,6 +71,12 @@ export interface RunOptions<S> {
   logger?: Logger;
   /** The caller's cancellation signal; aborting it ends the run. */
   signal?: AbortSignal;
+  /**
+   * Seeds {@link RunContext.values} for every node of this run, before hooks
+   * run. A node that drives a nested runnable passes its own `ctx.values` here
+   * so values set upstream stay visible inside it.
+   */
+  values?: Map<string, unknown>;
 }
 
 /** Combine zero or more abort signals into one that aborts when any does. */
@@ -229,7 +235,7 @@ export class Runnable<S> {
     const timeoutSignal = opts.timeoutMs && opts.timeoutMs > 0 ? AbortSignal.timeout(opts.timeoutMs) : undefined;
     const runSignal = combineSignals(opts.signal, timeoutSignal);
 
-    let ctx: RunContext = { runId, ...(runSignal ? { signal: runSignal } : {}) };
+    let ctx: RunContext = { runId, ...(runSignal ? { signal: runSignal } : {}), ...(opts.values ? { values: opts.values } : {}) };
     ctx = runBefore(opts.hooks, ctx, opts.logger, runId, initial);
 
     let runErr: unknown;
@@ -309,7 +315,7 @@ export class Runnable<S> {
     const timeoutSignal = opts.timeoutMs && opts.timeoutMs > 0 ? AbortSignal.timeout(opts.timeoutMs) : undefined;
     const runSignal = combineSignals(opts.signal, timeoutSignal);
 
-    let ctx: RunContext = { runId, ...(runSignal ? { signal: runSignal } : {}) };
+    let ctx: RunContext = { runId, ...(runSignal ? { signal: runSignal } : {}), ...(opts.values ? { values: opts.values } : {}) };
     ctx = runBefore(opts.hooks, ctx, opts.logger, runId, initial);
 
     let runErr: unknown;

@@ -84,7 +84,7 @@ function wantsHelp(pos: string[], flags: Map<string, string>): boolean {
 }
 
 /**
- * Parse a Go-style duration string (e.g. "10ms", "1.5s", "2m", "1h30m") into
+ * Parse a duration string (e.g. "10ms", "1.5s", "2m", "1h30m") into
  * milliseconds. A bare number with no unit, or any unparsable input, returns
  * null so the caller can reject it as a usage error.
  */
@@ -944,7 +944,7 @@ async function traceSession(flags: Map<string, string>, kind: string): Promise<T
 // ── config-driven verbs (YAML `version: 1`) ─────────────────────────────────
 //
 // cast/council/trial accept a declarative YAML config (flag: --config/-c) as an
-// alternative to their flag surface. The schema mirrors the reference config.go:
+// alternative to their flag surface. The schema is built around
 // an AgentBlock (provider + model + optional system/system_spell + tools) reused
 // across the three verbs. Provider resolution is limited to anthropic/openai
 // (the only provider packages this CLI depends on).

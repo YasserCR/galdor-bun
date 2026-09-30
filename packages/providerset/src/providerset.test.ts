@@ -23,10 +23,14 @@ describe("newProvider — native adapters", () => {
 });
 
 describe("newProvider — OpenAI-compatible aliases", () => {
-  test("every alias resolves to the openai adapter", () => {
+  test("every alias resolves to the openai adapter under its own name", () => {
     for (const alias of Object.keys(openAICompatBaseURLs)) {
-      expect(newProvider({ provider: alias, apiKey: "k" }).name()).toBe("openai");
+      expect(newProvider({ provider: alias, apiKey: "k" }).name()).toBe(alias);
     }
+  });
+
+  test("a baseURL override keeps the alias as the name", () => {
+    expect(newProvider({ provider: "groq", apiKey: "k", baseURL: "https://internal.example.com/v1" }).name()).toBe("groq");
   });
 
   test("self-hosted aliases (vllm, ollama) construct without a key", () => {
@@ -76,7 +80,7 @@ describe("parseTimeoutMs (LLM_HTTP_TIMEOUT)", () => {
     expect(parseTimeoutMs("30")).toBe(30_000); // bare number is interpreted as seconds
   });
 
-  test("parses Go-style minute/hour units and compounds", () => {
+  test("parses minute/hour units and compounds", () => {
     expect(parseTimeoutMs("2m")).toBe(120_000);
     expect(parseTimeoutMs("1h")).toBe(3_600_000);
     expect(parseTimeoutMs("1h30m")).toBe(5_400_000);

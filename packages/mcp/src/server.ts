@@ -242,8 +242,7 @@ export class Server {
   async #handleToolsCall(req: RpcMessage, signal?: AbortSignal): Promise<RpcMessage> {
     const params = (req.params ?? {}) as Partial<ToolsCallParams>;
     // An empty/missing tool name falls through to the registry lookup, which
-    // fails as "tool not found" (-32601) — matching the oracle, which does not
-    // special-case the empty name.
+    // fails as "tool not found" (-32601); the empty name is not special-cased.
     const name = params.name ?? "";
     const t = this.#reg.get(name);
     if (!t) {

@@ -6,8 +6,9 @@
  * ({@link llmJudge}), and adapters ({@link scorerFunc}, {@link named}).
  */
 
+import { judgeCall } from "../internal/judgecall.ts";
 import type { Provider } from "../provider/index.ts";
-import { messageText, systemMessage, userMessage } from "../schema/index.ts";
+import { messageText, userMessage } from "../schema/index.ts";
 import { type Case, EvalError, type Score, type Scorer } from "./types.ts";
 
 // ── exactMatch ────────────────────────────────────────────────────────────────
@@ -211,15 +212,6 @@ export function llmJudge(opts: LLMJudgeOptions): Scorer {
   return {
     name: () => (nameOverride !== "" ? nameOverride : "llm_judge"),
     async score(c: Case, actual: string, signal?: AbortSignal): Promise<Score> {
-      // Guard against missing provider/model: although both are typed as
-      // required, a caller can still slip an empty model or a nullish provider
-      // through a cast.
-      if (opts.provider == null) {
-        throw new EvalError("eval: llmJudge.provider is nil");
-      }
-      if (opts.model === "") {
-        throw new EvalError("eval: llmJudge.model is empty");
-      }
       let threshold = opts.passThreshold ?? 0;
       if (threshold <= 0) threshold = 0.7;
       let maxTok = opts.maxTokens ?? 0;
@@ -233,15 +225,17 @@ export function llmJudge(opts: LLMJudgeOptions): Scorer {
 
       let raw: string;
       try {
-        const resp = await opts.provider.generate(
-          {
-            model: opts.model,
-            maxTokens: maxTok,
-            messages: [systemMessage(sys), userMessage(user)],
-          },
+        // judgeCall also rejects a nullish provider or empty model: both are
+        // typed as required, but a caller can still slip one through a cast.
+        const reply = await judgeCall(
+          opts.provider,
+          opts.model,
+          sys,
+          userMessage(user),
+          maxTok,
           signal !== undefined ? { signal } : undefined,
         );
-        raw = messageText(resp.message);
+        raw = messageText(reply);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         throw new EvalError(`llm_judge: ${msg}`);

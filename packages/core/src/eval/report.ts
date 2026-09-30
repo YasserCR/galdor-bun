@@ -90,7 +90,7 @@ function truncate(s: string, n: number): string {
   return `${runes.slice(0, n).join("")}…`;
 }
 
-/** Format a millisecond duration Go-style (e.g. "1.234s", "500ms", "2m3s"). */
+/** Format a millisecond duration compactly (e.g. "1.234s", "500ms", "2m3s"). */
 function formatDuration(ms: number): string {
   if (ms <= 0) return "0s";
   if (ms < 1000) {

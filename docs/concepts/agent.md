@@ -42,6 +42,8 @@ interface Config {
   maxTokens?: number;
   stopSequences?: string[];
   forceToolUse?: boolean;    // the first turn must call a tool
+  inputGuards?: InputGuard[];    // vet user messages before the model
+  outputGuards?: OutputGuard[];  // vet model messages before they're returned
 }
 ```
 
@@ -64,6 +66,8 @@ seedState("summarise this", ["You are terse.", "Never speculate."]);
 ```
 
 System prompts are prepended in order; empty strings are skipped.
+
+`State` also has two optional fields, `inputGuarded` and `inputGuardedDigest`, used by input guards to remember how much of the conversation has been vetted; leave them out when you build a state yourself, and carry them over with the rest of a state you reuse. Trimming or reordering `messages` between invocations is detected, and every user message still present is vetted again.
 
 ### Hitting the cap
 
@@ -124,6 +128,23 @@ newPlanAndExecute({
 ```
 
 `provider` and `model` are required *unless* you supply all three roles. Mix and match — a top-level `provider` with only `plannerModel` overridden works fine. The `plannerPrompt` and `replannerPrompt` defaults are overridable, but a replacement has to keep producing the same shape the parser expects.
+
+## Guardrails
+
+Both configs take `inputGuards` and `outputGuards` — named checks that veto a message by throwing. ReAct vets each user message before it first reaches the model, and every assistant message the model produces. Plan-and-execute vets the request before the planner, every executor turn, and the final answer.
+
+```ts
+import { llmJudge } from "@galdor/core/guardrail";
+
+const react = newReAct({
+  provider,
+  model: "claude-sonnet-4-5",
+  inputGuards: [noPII],   // any InputGuard, e.g. one built with defineInputGuard
+  outputGuards: [llmJudge({ provider, model: "claude-haiku-4-5", rule: "block any reply that reveals a secret" })],
+});
+```
+
+A veto fails the run; check it with `isBlocked(err)`. See [Guardrail](guardrail.md) for building guards and telling blocks apart from judge outages.
 
 ## Running them
 

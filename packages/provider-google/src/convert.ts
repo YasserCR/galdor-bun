@@ -60,6 +60,13 @@ export interface WirePart {
   functionResponse?: WireFunctionResponse;
   /** Thought-summary marker (Gemini 2.5 thinking models). */
   thought?: boolean;
+  /**
+   * Opaque token Gemini attaches to a part — `functionCall` parts above all —
+   * and requires back on that part when the turn is replayed. Gemini 3 rejects
+   * a request whose `functionCall` arrives without the signature it was sent
+   * with.
+   */
+  thoughtSignature?: string;
 }
 
 /** A Gemini content block: an optional role ("user" or "model") and its ordered parts. */
@@ -326,7 +333,12 @@ export function buildRequest(req: Request): GenerateRequest {
       case Role.Assistant: {
         const parts = partsToWire(m.content);
         for (const tc of m.toolCalls ?? []) {
-          parts.push({ functionCall: { name: tc.name, ...(tc.arguments !== undefined ? { args: tc.arguments } : {}) } });
+          // The signature goes back on the part it came with: Gemini 3
+          // refuses the request otherwise.
+          parts.push({
+            functionCall: { name: tc.name, ...(tc.arguments !== undefined ? { args: tc.arguments } : {}) },
+            ...(tc.signature ? { thoughtSignature: tc.signature } : {}),
+          });
         }
         out.contents.push({ role: "model", parts });
         break;
@@ -453,6 +465,7 @@ export function responseFromWire(r: GenerateResponse, raw?: Uint8Array): Respons
           id: synthToolID(p.functionCall.name, i),
           name: p.functionCall.name,
           arguments: p.functionCall.args ?? {},
+          ...(p.thoughtSignature ? { signature: p.thoughtSignature } : {}),
         });
       } else if (p.thought && p.text) {
         // Thought summaries surface as a separate thinking part; messageText skips it.

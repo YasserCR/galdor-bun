@@ -54,7 +54,7 @@ Events arrive in lifecycle order:
 | `tool_call_delta` | A fragment of a tool call; deltas share a stable `id` |
 | `message_stop` | Final `stopReason`, `usage`, and the assembled `message` |
 
-Tool calls stream in pieces. Each delta carries the same `id`, `name` on the first one, and a chunk of raw JSON in `argumentsDelta` that you append. If you'd rather not assemble that yourself, `collectStream` drains the whole stream and hands back an ordinary `Response`:
+Tool calls stream in pieces. Each delta carries the same `id`, `name` on the first one, and a chunk of raw JSON in `argumentsDelta` that you append. A provider that signs its calls sets `signature` on one of the deltas; keep the last non-empty value. If you'd rather not assemble that yourself, `collectStream` drains the whole stream and hands back an ordinary `Response`:
 
 ```ts
 import { collectStream } from "@galdor/core/provider";

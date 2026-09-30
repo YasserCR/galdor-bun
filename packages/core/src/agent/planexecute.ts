@@ -11,8 +11,9 @@
  */
 
 import { END, Graph, type NodeFunc, type Router, type Runnable, START } from "../graph/index.ts";
+import { checkInput, checkOutput, type InputGuard, type OutputGuard } from "../guardrail/index.ts";
 import type { Provider } from "../provider/index.ts";
-import { messageText, systemMessage, userMessage } from "../schema/index.ts";
+import { assistantMessage, messageText, systemMessage, userMessage } from "../schema/index.ts";
 import type { Registry } from "../tool/index.ts";
 import { type Config as ReActConfig, run as runReAct } from "./react.ts";
 
@@ -58,6 +59,19 @@ export interface PlanExecuteConfig {
   maxStepIterations?: number;
   plannerPrompt?: string;
   replannerPrompt?: string;
+  /**
+   * Validate the user request ({@link PlanExecuteState.input}) before the
+   * planner runs. They run in order; the first veto fails the run with a
+   * `BlockError` (see `@galdor/core/guardrail`). Optional.
+   */
+  inputGuards?: InputGuard[];
+  /**
+   * Validate every assistant message the executor produces (before it is
+   * recorded in `past` or fed to the replanner) and the final answer before
+   * it is returned. They run in order; the first veto fails the run.
+   * Optional.
+   */
+  outputGuards?: OutputGuard[];
 }
 
 const DEFAULT_PLANNER_PROMPT = `You are a planning agent. Given a user request, produce a short, ordered plan of concrete steps that, executed in order, will answer the request.
@@ -118,6 +132,7 @@ export function newPlanAndExecute(cfg: PlanExecuteConfig): Runnable<PlanExecuteS
 
   const planNode: NodeFunc<PlanExecuteState> = async (s, ctx) => {
     if (s.input === "") throw new Error("agent: PlanExecuteState.input is empty");
+    await checkInput(cfg.inputGuards, userMessage(s.input), ctx);
     const resp = await pick(cfg.plannerProvider, cfg.provider).generate(
       {
         model: pick(cfg.plannerModel, cfg.model),
@@ -143,6 +158,11 @@ export function newPlanAndExecute(cfg: PlanExecuteConfig): Runnable<PlanExecuteS
       model: pick(cfg.executorModel, cfg.model),
       maxIterations: maxStep,
       ...(cfg.tools ? { tools: cfg.tools } : {}),
+      // The executor's turns produce the text that lands in `past` and feeds
+      // the replanner, so the output guards vet them. The input was already
+      // vetted by the plan node and the executor prompt is built from it, so
+      // input guards are not re-run here.
+      ...(cfg.outputGuards ? { outputGuards: cfg.outputGuards } : {}),
     };
     const sysPrompt =
       "You are executing one step of a larger plan. Use tools if helpful. Respond with the result of THIS step only; do not announce the next step.";
@@ -157,9 +177,9 @@ export function newPlanAndExecute(cfg: PlanExecuteConfig): Runnable<PlanExecuteS
 
     let out: string;
     try {
-      out = await runReAct(reactCfg, prompt, { system: [sysPrompt], ...(ctx.signal ? { signal: ctx.signal } : {}) });
+      out = await runReAct(reactCfg, prompt, { system: [sysPrompt], ctx });
     } catch (e) {
-      throw new Error(`agent: execute step ${step}: ${(e as Error).message}`);
+      throw new Error(`agent: execute step ${step}: ${(e as Error).message}`, { cause: e });
     }
     return { ...s, plan: rest, past: [...s.past, { step: step!, result: out }] };
   };
@@ -179,7 +199,10 @@ export function newPlanAndExecute(cfg: PlanExecuteConfig): Runnable<PlanExecuteS
     } catch (e) {
       throw new Error(`agent: replanner output: ${(e as Error).message}`);
     }
-    if (parsed.final !== "") return { ...s, iter, final: parsed.final, plan: [] };
+    if (parsed.final !== "") {
+      await checkOutput(cfg.outputGuards, assistantMessage(parsed.final), ctx);
+      return { ...s, iter, final: parsed.final, plan: [] };
+    }
     return { ...s, iter, plan: parsed.plan };
   };
 

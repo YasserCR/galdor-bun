@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { type Capabilities, collectStream, type Response } from "../provider/index.ts";
-import { assistantMessage, type Message, StopReason, systemMessage, type ToolDef, type Usage, userMessage } from "../schema/index.ts";
+import { assistantMessage, type Message, Role, StopReason, systemMessage, type ToolDef, type Usage, userMessage } from "../schema/index.ts";
 import { type Span, Store } from "../store/index.ts";
 import {
   CURRENT_FIXTURE_VERSION,
@@ -48,6 +48,23 @@ describe("fingerprint", () => {
     // Response is not part of the surface: same prompt/model/tools → same fp.
     expect(fingerprint(a)).toBe(fingerprint(b));
     expect(fingerprint(a)).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test("changes when a tool call's signature changes", () => {
+    const withSig = (sig?: string) =>
+      call(
+        [
+          userMessage("hello"),
+          {
+            role: Role.Assistant,
+            content: [],
+            toolCalls: [{ id: "1", name: "f", arguments: {}, ...(sig ? { signature: sig } : {}) }],
+          },
+        ],
+        "hi",
+      );
+    expect(fingerprint(withSig("sig-a"))).not.toBe(fingerprint(withSig("sig-b")));
+    expect(fingerprint(withSig("sig-a"))).not.toBe(fingerprint(withSig()));
   });
 
   test("changes when the model changes", () => {
