@@ -27,10 +27,15 @@ export {
   stripFences,
 } from "./planexecute.ts";
 export {
+  type Approval,
+  ApprovalPendingError,
+  ClientToolCallsError,
   type Config,
   MaxIterationsError,
   newReAct,
+  pendingToolCalls,
   run,
   type State,
   seedState,
+  TokenBudgetError,
 } from "./react.ts";

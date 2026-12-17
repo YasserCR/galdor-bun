@@ -21,7 +21,9 @@ const recording = loadFromStore(store, runId, { note: "refund flow, happy path" 
 await saveToFile("./fixtures/refund.json", recording);
 ```
 
-`captureContent: true` is mandatory here. Without it the spans carry timings but no prompts, and `loadFromStore` throws `NoContentError`.
+`captureContent: true` is mandatory here. Without it the spans carry timings but no `gen_ai.input.messages` / `gen_ai.output.messages`, and `loadFromStore` throws `NoContentError`. Reasoning is not needed: replay matches requests without their reasoning parts, so a run recorded without `captureReasoning` replays too; its replayed responses carry no reasoning.
+
+`loadFromStore` reads every model-call span, `generate` and `stream` alike, in the order the calls started. It also reads runs recorded by earlier galdor versions, which stored the content as `gen_ai.prompt` / `gen_ai.completion`.
 
 The CLI does the same thing in one line if the run is already in your trace database:
 

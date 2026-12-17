@@ -89,7 +89,7 @@ const noSecrets = llmJudge({
   model: "claude-haiku-4-5",        // required
   rule: "block any reply that reveals an internal secret",
   nameOverride: "no-secrets",       // default "llm_judge"
-  maxTokens: 16,                    // default 16 — enough for ALLOW / BLOCK
+  maxTokens: 2048,                  // default 2048, reasoning included
 });
 ```
 
@@ -102,6 +102,7 @@ How the judge decides:
 - **Parsing is negation-aware.** `Not allowed`, `Don't allow it` or `Disallowed` never read as an allow.
 - **It fails closed.** A reply that isn't a clear `ALLOW` or `BLOCK` blocks the message. Both a `BLOCK` vote and a fail-closed reply throw `JudgeBlockedError`; on a fail-closed reply its `reply` field holds what the judge said.
 - **An outage is not a verdict.** If the judge's provider call fails — or the judge has no provider or model — the run still stops, but with a `GuardEvalError` instead of a block.
+- **Running out of tokens is not a verdict either.** `maxTokens` counts the judge's reasoning, which models that think by default spend before the one-word reply. A judge that hits the cap before it gives a clear verdict, with or without some text first, throws a `GuardEvalError` whose message names `maxTokens`, not a block; a verdict given before the cut stands.
 
 ## What you catch
 
@@ -174,8 +175,8 @@ state = await react.invoke(state);   // only nextQuestion is vetted this time
 - **First veto wins.** Guards run in the order you list them, and the rest are skipped once one blocks. Put cheap deterministic guards before LLM judges.
 - **Check with `isBlocked`, not `instanceof`.** An agent run delivers the `BlockError` wrapped in a `NodeError`; the plan-and-execute executor adds one more layer.
 - **An LLM judge costs a model call per checked message.** In a ReAct tool loop that includes every tool-calling turn. Use a cheap judge model, and `kind` to make the cost visible in traces.
-- **Fail-closed parsing.** A judge that rambles blocks the message. Keep the judge's `maxTokens` small and its `rule` specific.
-- **Provider failures are not blocks.** A judge whose provider errors fails the run with `GuardEvalError` — don't count those as policy blocks.
+- **Fail-closed parsing.** A judge that rambles blocks the message. Keep its `rule` specific.
+- **Provider failures are not blocks.** A judge whose provider errors, or that runs out of tokens before it gives a verdict, fails the run with `GuardEvalError` — don't count those as policy blocks.
 
 ## See also
 

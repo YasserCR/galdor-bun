@@ -27,7 +27,9 @@ Reach each concern through its own entry point:
 | `@galdor/core/provider` | `Provider` interface, error taxonomy, retry, capabilities |
 | `@galdor/core/tool` | `defineTool`, `Registry`, `executeCalls` |
 | `@galdor/core/graph` | `Graph` builder, `Runnable`, checkpoints, interrupts, hooks |
-| `@galdor/core/agent` | ReAct and plan-and-execute agents |
+| `@galdor/core/agent` | ReAct and plan-and-execute agents; budgets, tool approvals, client tools, streaming |
+| `@galdor/core/compact` | Shorten long conversations: a window or a model-written summary |
+| `@galdor/core/skill` | Load Agent Skills (`SKILL.md`) and offer them to a model |
 | `@galdor/core/guardrail` | Input/output guards: deterministic and LLM-as-judge |
 | `@galdor/core/council` | Supervisor and swarm multi-agent orchestration |
 | `@galdor/core/store` | SQLite span store (dual-runtime driver) |

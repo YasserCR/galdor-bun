@@ -1,6 +1,6 @@
 {
   "name": "@galdor/core",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "description": "galdor-bun core: schema, provider, tool, graph, agent, observability.",
   "author": {
@@ -96,6 +96,16 @@
       "bun": "./src/council/index.ts",
       "types": "./dist/council/index.d.ts",
       "import": "./dist/council/index.js"
+    },
+    "./compact": {
+      "bun": "./src/compact/index.ts",
+      "types": "./dist/compact/index.d.ts",
+      "import": "./dist/compact/index.js"
+    },
+    "./skill": {
+      "bun": "./src/skill/index.ts",
+      "types": "./dist/skill/index.d.ts",
+      "import": "./dist/skill/index.js"
     }
   },
   "scripts": {
@@ -106,7 +116,7 @@
     "bun": ">=1.3"
   },
   "dependencies": {
-    "zod": "^4.0.0",
+    "zod": "^4.6.6",
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/core": "^2.0.0",
     "@opentelemetry/sdk-trace-base": "^2.0.0"

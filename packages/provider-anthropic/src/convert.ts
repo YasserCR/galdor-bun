@@ -23,6 +23,7 @@ import {
   type StopReason,
   textPart,
 } from "@galdor/core/schema";
+import { budgetThinkingOnly, forcedToolChoiceUnsupported } from "./models.ts";
 
 /**
  * Default `max_tokens` sent when the caller leaves {@link Request.maxTokens}
@@ -77,8 +78,29 @@ export interface MessageRequest {
   stream?: boolean;
   tools?: Array<{ name: string; description?: string; input_schema: unknown }>;
   tool_choice?: { type: string; name?: string };
-  thinking?: { type: string; budget_tokens: number };
+  thinking?: WireThinking;
+  output_config?: WireOutputConfig;
   metadata?: { user_id?: string };
+}
+
+/**
+ * Thinking configuration. Type `"adaptive"` lets the model decide how much to
+ * think (depth is set by `output_config.effort`), and display `"summarized"`
+ * returns readable reasoning instead of empty thinking text. Type `"enabled"`
+ * is the budget form older models take: `budget_tokens` caps the reasoning
+ * tokens and must be >= 1024 and less than `max_tokens`.
+ */
+export interface WireThinking {
+  type: string;
+  budget_tokens?: number;
+  display?: string;
+}
+
+/** Effort level and native structured-output format. */
+export interface WireOutputConfig {
+  effort?: string;
+  /** Constrains the reply to a JSON schema; the JSON arrives as the text content. */
+  format?: { type: string; schema: unknown };
 }
 
 /** Response body of a non-streaming Anthropic Messages API call. */
@@ -159,6 +181,9 @@ function partsToWire(parts: ContentPart[], cc: Message["cacheControl"]): WireBlo
         break;
       case ContentType.Thinking:
         if (!p.signature) continue; // unsigned reasoning can't be resent
+        // The thinking field is always sent, even empty: models that omit
+        // their reasoning text return blocks with an empty "thinking", and the
+        // API rejects such a block sent back without the field.
         out.push({ type: "thinking", thinking: p.text ?? "", signature: p.signature });
         break;
       case ContentType.RedactedThinking:
@@ -201,10 +226,15 @@ function toolChoiceToWire(c: ToolChoice | undefined): MessageRequest["tool_choic
  *
  * System messages are hoisted into the `system` array; user, assistant and tool
  * messages become conversation turns, with consecutive tool results folded into
- * the preceding user turn. Enabling reasoning sets a thinking budget (clamped to
- * a minimum), grows `max_tokens` to cover it, and drops sampling controls that
- * are incompatible with extended thinking. A `json_schema` response format is
- * realized as a single forced tool call whose input schema is the requested one.
+ * the preceding user turn. Enabling reasoning turns on adaptive thinking (with
+ * the effort in `output_config.effort`) on Claude 4.6 and later and on model
+ * IDs the adapter doesn't recognize; older models get a thinking budget
+ * (clamped to a minimum) and `max_tokens` grown to cover it. Either way the
+ * sampling controls incompatible with thinking are dropped. On models that
+ * reject a forced tool choice, `"required"` is sent as `"auto"` and a
+ * `json_schema` response format goes in `output_config.format`; on the others
+ * the format is realized as a single forced tool call whose input schema is the
+ * requested one.
  *
  * @param req - The galdor request to lower.
  * @param stream - Whether to set the wire `stream` flag.
@@ -223,11 +253,26 @@ export function buildRequest(req: Request, stream: boolean): MessageRequest {
   if (req.stopSequences) out.stop_sequences = req.stopSequences;
 
   if (req.reasoning?.enabled) {
-    let budget = req.reasoning.budget ?? 0;
-    if (budget < 1024) budget = 1024;
-    if (out.max_tokens <= budget) out.max_tokens = budget + maxTokens;
-    out.thinking = { type: "enabled", budget_tokens: budget };
-    delete out.temperature; // incompatible with extended thinking
+    if (budgetThinkingOnly(req.model)) {
+      // Models before 4.6 take a token budget. budget_tokens must be >= 1024
+      // and strictly less than max_tokens; default to the minimum and grow
+      // max_tokens if it can't fit both the reasoning and an answer.
+      let budget = req.reasoning.budget ?? 0;
+      if (budget < 1024) budget = 1024;
+      if (out.max_tokens <= budget) out.max_tokens = budget + maxTokens;
+      out.thinking = { type: "enabled", budget_tokens: budget };
+    } else {
+      // From 4.6 on thinking is adaptive: the model decides how much to think
+      // and the effort sets the depth. A budget is rejected or deprecated
+      // there, so it is not sent. Summarized display returns readable
+      // reasoning; the default leaves the thinking text empty on current
+      // models.
+      out.thinking = { type: "adaptive", display: "summarized" };
+      if (req.reasoning.effort) out.output_config = { effort: req.reasoning.effort };
+    }
+    // Thinking is incompatible with temperature / top_p tuning; drop them so
+    // the request isn't rejected.
+    delete out.temperature;
     delete out.top_p;
   }
 
@@ -286,11 +331,23 @@ export function buildRequest(req: Request, stream: boolean): MessageRequest {
   if (req.tools && req.tools.length > 0) {
     out.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.schema }));
   }
+  const noForcedTool = forcedToolChoiceUnsupported(req.model);
   const tc = toolChoiceToWire(req.toolChoice);
-  if (tc) out.tool_choice = tc;
+  // Models that reject a forced tool_choice get "auto": the call is then the
+  // model's decision, not a guarantee.
+  if (tc) out.tool_choice = noForcedTool && tc.type === "any" ? { type: "auto" } : tc;
 
-  // Structured output → forced single tool whose input_schema is the request's.
-  if (req.responseFormat?.type === "json_schema") {
+  // Structured output. Models that reject a forced tool_choice take the schema
+  // natively in output_config.format, and the JSON arrives as the reply text;
+  // caller-supplied tools stay available.
+  if (req.responseFormat?.type === "json_schema" && noForcedTool) {
+    out.output_config = { ...out.output_config, format: { type: "json_schema", schema: req.responseFormat.schema } };
+  }
+  // Other models express a schema-constrained request as a single forced tool
+  // whose input_schema is the requested schema. The model "calls" the tool
+  // with the structured result, which generate unwraps back into the message
+  // text. This overrides any caller-supplied tools / tool_choice.
+  if (req.responseFormat?.type === "json_schema" && !noForcedTool) {
     const name = structuredToolName(req.responseFormat.name);
     out.tools = [
       { name, description: "Respond by calling this tool with the structured result.", input_schema: req.responseFormat.schema },
@@ -344,7 +401,8 @@ export function usageFromWire(u: WireUsage) {
  *
  * Text and thinking blocks become assistant content parts; `tool_use` blocks
  * become tool calls; `redacted_thinking` is preserved via its signature. Empty
- * blocks are skipped.
+ * blocks are skipped, except a signed thinking block, which is kept for the
+ * next turn even when its text is empty. The message ID is kept as `id`.
  *
  * @param r - The decoded wire response.
  * @param raw - Optional raw response bytes, attached as `providerRaw` when given.
@@ -362,8 +420,13 @@ export function responseFromWire(r: MessageResponse, raw?: Uint8Array): Response
         toolCalls.push({ id: b.id ?? "", name: b.name ?? "", arguments: (b.input ?? {}) as never });
         break;
       case "thinking":
-        if (b.thinking)
-          message.content.push({ type: ContentType.Thinking, text: b.thinking, ...(b.signature ? { signature: b.signature } : {}) });
+        // Keep the signature for the round-trip the next turn needs;
+        // messageText skips this part, so the answer stays clean. A signed
+        // block is kept even with empty text: models that omit the thinking
+        // text by default (and think without being asked) return exactly
+        // that, and the block must still be sent back unchanged.
+        if (b.thinking || b.signature)
+          message.content.push({ type: ContentType.Thinking, text: b.thinking ?? "", ...(b.signature ? { signature: b.signature } : {}) });
         break;
       case "redacted_thinking":
         if (b.data) message.content.push({ type: ContentType.RedactedThinking, signature: b.data });
@@ -376,6 +439,7 @@ export function responseFromWire(r: MessageResponse, raw?: Uint8Array): Response
     stopReason: normalizeStopReason(r.stop_reason),
     usage: usageFromWire(r.usage),
     model: r.model,
+    ...(r.id ? { id: r.id } : {}),
     ...(raw ? { providerRaw: raw } : {}),
   };
 }

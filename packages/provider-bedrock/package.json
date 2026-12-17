@@ -1,6 +1,6 @@
 {
   "name": "@galdor/provider-bedrock",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "description": "Amazon Bedrock (Anthropic Claude on the Bedrock Runtime) provider adapter for galdor-bun.",
   "author": {

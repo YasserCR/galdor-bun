@@ -1,9 +1,10 @@
 /**
- * @galdor/provider-openai — OpenAI (Chat Completions API) adapter.
+ * @galdor/provider-openai — OpenAI adapter, over the Chat Completions API and,
+ * with `api: API.Responses`, the Responses API.
  *
- * Implements the galdor {@link Provider} interface over /chat/completions, with
- * tool calling, vision input, structured output (`response_format` json_schema)
- * and SSE streaming.
+ * Implements the galdor {@link Provider} interface over /chat/completions (the
+ * default) or /responses, with tool calling, vision input, structured output,
+ * reasoning and SSE streaming.
  *
  * Because the OpenAI Chat Completions surface is the de facto wire standard, the
  * same adapter targets any OpenAI-compatible provider (Groq, Together, MiniMax,
@@ -25,6 +26,8 @@ import {
 } from "@galdor/core/provider";
 import { buildRequest, type ChatResponse, responseFromWire } from "./convert.ts";
 import { normalizeHTTPError } from "./errors.ts";
+import { API, buildResponsesRequest, type RespResponse, respFailure, responseFromResponses } from "./responses.ts";
+import { streamResponses } from "./responses-stream.ts";
 import { streamChat } from "./stream.ts";
 
 const PROVIDER_NAME = "openai";
@@ -68,21 +71,30 @@ export interface Config {
    * `LLM_HTTP_TIMEOUT` through providerset.
    */
   timeoutMs?: number;
+  /**
+   * Selects the endpoint: {@link API.ChatCompletions} (the default) or
+   * {@link API.Responses}. Use `API.Responses` for OpenAI models that need it to
+   * combine function tools with reasoning; keep the default for
+   * OpenAI-compatible servers, which mostly speak Chat Completions only.
+   */
+  api?: API;
 }
 
 /**
  * galdor {@link Provider} backed by the OpenAI Chat Completions API (or any
- * OpenAI-compatible endpoint selected via {@link Config.baseURL}).
+ * OpenAI-compatible endpoint selected via {@link Config.baseURL}), or by the
+ * Responses API when {@link Config.api} is {@link API.Responses}.
  *
  * Use {@link newOpenAI} to construct one, or instantiate directly.
  *
  * @example
  * ```ts
  * const provider = new OpenAIProvider({ apiKey: process.env.OPENAI_API_KEY! });
- * const res = await provider.generate({ model: "gpt-4o-mini", messages });
+ * const res = await provider.generate({ model: "gpt-4.1-mini", messages });
  * ```
  */
 export class OpenAIProvider implements Provider {
+  readonly #api: API;
   readonly #apiKey: string;
   readonly #name: string;
   readonly #baseURL: string;
@@ -93,10 +105,15 @@ export class OpenAIProvider implements Provider {
 
   /**
    * @param cfg - Provider configuration; `apiKey` is required.
-   * @throws {Error} When `apiKey` is missing or blank.
+   * @throws {Error} When `apiKey` is missing or blank, or `api` is unknown.
    */
   constructor(cfg: Config) {
     if (!cfg.apiKey || cfg.apiKey.trim() === "") throw new Error("openai: apiKey is required");
+    const api: string = cfg.api || API.ChatCompletions;
+    if (api !== API.ChatCompletions && api !== API.Responses) {
+      throw new Error(`openai: unknown API ${JSON.stringify(cfg.api)}`);
+    }
+    this.#api = api;
     this.#apiKey = cfg.apiKey;
     this.#name = cfg.name?.trim() || PROVIDER_NAME;
     this.#baseURL = (cfg.baseURL || DEFAULT_BASE_URL).replace(/\/+$/, "");
@@ -123,7 +140,8 @@ export class OpenAIProvider implements Provider {
   /** @returns The feature set this adapter supports. */
   capabilities(): Capabilities {
     // promptCaching is false: OpenAI's caching is automatic and ignores
-    // CacheControl hints. maxContextTokens reflects the gpt-4o long-context tier.
+    // CacheControl hints. maxContextTokens varies by model; the reported value
+    // is a conservative floor across current models.
     return {
       streaming: true,
       toolCalling: true,
@@ -153,12 +171,14 @@ export class OpenAIProvider implements Provider {
    * @param req - The galdor request to send.
    * @param ctx - Optional run context; its `signal` cancels the request.
    * @returns The decoded galdor {@link Response}.
-   * @throws {APIError} When the API returns a non-2xx status, or when the body
-   * cannot be decoded as JSON.
+   * @throws {APIError} When the API returns a non-2xx status, when the body
+   * cannot be decoded as JSON, or, over the Responses API, when the response
+   * failed or the request sets stop sequences (the Responses API has none).
    */
   async generate(req: Request, ctx?: RunContext): Promise<Response> {
     const capErr = validateRequest(this.capabilities(), req);
     if (capErr) throw capErr;
+    if (this.#api === API.Responses) return this.#generateResponses(req, ctx);
     const wire = buildRequest(req, false, this.#completionTokens());
     const res = await fetchWithHeaderTimeout(
       `${this.#baseURL}/chat/completions`,
@@ -185,6 +205,36 @@ export class OpenAIProvider implements Provider {
     return responseFromWire(body, raw);
   }
 
+  /** {@link generate} over the Responses API. */
+  async #generateResponses(req: Request, ctx?: RunContext): Promise<Response> {
+    const wire = buildResponsesRequest(req, false);
+    const res = await fetchWithHeaderTimeout(
+      `${this.#baseURL}/responses`,
+      { method: "POST", headers: this.#headers(), body: JSON.stringify(wire) },
+      this.#timeoutMs,
+      ctx?.signal,
+    );
+    if (Math.floor(res.status / 100) !== 2) throw await normalizeHTTPError(res, this.#name);
+
+    const raw = new Uint8Array(await res.arrayBuffer());
+    let body: RespResponse;
+    try {
+      body = JSON.parse(new TextDecoder().decode(raw)) as RespResponse;
+    } catch (e) {
+      throw classify(
+        new APIError({
+          kind: "server",
+          provider: this.#name,
+          statusCode: res.status,
+          message: `decode response: ${(e as Error).message}`,
+        }),
+      );
+    }
+    const failed = respFailure(this.#name, body);
+    if (failed) throw failed;
+    return { ...responseFromResponses(body), providerRaw: raw };
+  }
+
   /**
    * Run a streaming completion, yielding provider {@link Event}s as they arrive.
    *
@@ -194,11 +244,18 @@ export class OpenAIProvider implements Provider {
    * @throws {APIError} When the initial response is non-2xx or an in-stream
    * error frame is received (surfaced while iterating).
    * @throws {Error} When a 2xx response carries no event stream (surfaced while
-   * iterating); the message holds the start of the body.
+   * iterating); the message holds the start of the body. Over the Responses API,
+   * also when the stream ends before the response completed.
+   * @throws {InvalidRequestError} Over the Responses API, when the request sets
+   * stop sequences.
    */
   stream(req: Request, ctx?: RunContext): AsyncIterable<Event> {
     const capErr = validateRequest(this.capabilities(), req);
     if (capErr) throw capErr;
+    if (this.#api === API.Responses) {
+      const wire = buildResponsesRequest(req, true);
+      return streamResponses(`${this.#baseURL}/responses`, this.#headers(), wire, ctx?.signal, this.#timeoutMs, this.#name);
+    }
     const wire = buildRequest(req, true, this.#completionTokens());
     return streamChat(`${this.#baseURL}/chat/completions`, this.#headers(), wire, ctx?.signal, this.#timeoutMs, this.#name);
   }
@@ -213,7 +270,7 @@ export class OpenAIProvider implements Provider {
  * @example
  * ```ts
  * const provider = newOpenAI({ apiKey: process.env.OPENAI_API_KEY! });
- * const res = await provider.generate({ model: "gpt-4o-mini", messages });
+ * const res = await provider.generate({ model: "gpt-4.1-mini", messages });
  * ```
  */
 export function newOpenAI(cfg: Config): OpenAIProvider {
@@ -222,3 +279,4 @@ export function newOpenAI(cfg: Config): OpenAIProvider {
 
 export { type EmbedderConfig, newEmbedder, OpenAIEmbedder } from "./embed.ts";
 export { normalizeHTTPError } from "./errors.ts";
+export { API } from "./responses.ts";

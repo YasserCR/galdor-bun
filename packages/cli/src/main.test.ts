@@ -3,7 +3,8 @@
  * `weave` reads a persisted graph topology from a store, and `council` runs a
  * multi-agent topology against a mock OpenAI-compatible endpoint. Each case
  * spawns the actual entry point so process exit codes are observed exactly as a
- * shell would see them.
+ * shell would see them. The compiled binary is built once and run against a
+ * real span store, since bundling decides which modules the binary carries.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -332,6 +333,55 @@ describe("scry tail interval", () => {
   });
 });
 
+describe("scry show", () => {
+  test("names the provider of spans recorded in the current and the earlier form", async () => {
+    const db = join(workDir, "show.db");
+    const st = Store.open(db);
+    const base = {
+      traceId: "t1",
+      statusCode: "ok" as const,
+      statusMessage: "",
+      events: [],
+      runId: "",
+      endTimeUnixNano: 1_700_000_000_900_000_000n,
+    };
+    st.insertSpans([
+      {
+        ...base,
+        spanId: "root",
+        parentSpanId: "",
+        name: "invoke_workflow",
+        runId: "run-show",
+        startTimeUnixNano: 1_700_000_000_000_000_000n,
+        attributes: { "gen_ai.operation.name": "invoke_workflow" },
+      },
+      {
+        ...base,
+        spanId: "a",
+        parentSpanId: "root",
+        name: "chat claude-haiku-5-5",
+        startTimeUnixNano: 1_700_000_000_100_000_000n,
+        attributes: { "gen_ai.operation.name": "chat", "gen_ai.provider.name": "anthropic", "gen_ai.usage.input_tokens": 12 },
+      },
+      {
+        ...base,
+        spanId: "b",
+        parentSpanId: "root",
+        name: "galdor.provider.generate",
+        startTimeUnixNano: 1_700_000_000_200_000_000n,
+        attributes: { "galdor.provider.name": "openai" },
+      },
+    ]);
+    st.close();
+    const r = await runCLI(["scry", "show", "run-show", "--db", db]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("chat claude-haiku-5-5");
+    expect(r.stdout).toContain("provider=anthropic");
+    expect(r.stdout).toContain("in=12");
+    expect(r.stdout).toContain("provider=openai");
+  });
+});
+
 describe("config-driven verbs (YAML version: 1)", () => {
   test("cast runs a ReAct agent from a YAML agent block", async () => {
     const srv = mockOpenAI(["done from cast"]);
@@ -437,4 +487,25 @@ describe("config-driven verbs (YAML version: 1)", () => {
     expect(r.code).toBe(2);
     expect(r.stderr).toContain("missing required `version: 1`");
   });
+});
+
+describe("compiled binary", () => {
+  test("opens a span store and reports the package version", async () => {
+    const bin = join(workDir, "galdor-bin");
+    const build = Bun.spawnSync([process.execPath, "build", "--compile", MAIN, "--outfile", bin], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(build.exitCode).toBe(0);
+
+    const db = join(workDir, "binary.db");
+    Store.open(db).close();
+    const list = Bun.spawnSync([bin, "scry", "list", "--db", db], { stdout: "pipe", stderr: "pipe" });
+    expect(list.stderr.toString()).toBe("");
+    expect(list.exitCode).toBe(0);
+
+    const { version } = (await Bun.file(join(import.meta.dir, "..", "package.json")).json()) as { version: string };
+    const ver = Bun.spawnSync([bin, "version"], { stdout: "pipe" });
+    expect(ver.stdout.toString()).toStartWith(`galdor ${version} `);
+  }, 60_000);
 });

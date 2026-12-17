@@ -3,8 +3,22 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type Capabilities, collectStream, type Response } from "../provider/index.ts";
-import { assistantMessage, type Message, Role, StopReason, systemMessage, type ToolDef, type Usage, userMessage } from "../schema/index.ts";
+import { END, Graph, START } from "../graph/index.ts";
+import { instrumentProvider, setupTracing, traceHooks } from "../observability/index.ts";
+import { type Capabilities, collectStream, type Event, EventType, type Provider, type Request, type Response } from "../provider/index.ts";
+import {
+  assistantMessage,
+  ContentType,
+  type Message,
+  Role,
+  StopReason,
+  systemMessage,
+  type ToolDef,
+  textPart,
+  thinkingPart,
+  type Usage,
+  userMessage,
+} from "../schema/index.ts";
 import { type Span, Store } from "../store/index.ts";
 import {
   CURRENT_FIXTURE_VERSION,
@@ -96,6 +110,28 @@ describe("fingerprint", () => {
       tools: [{ name: "t", description: "d", schema: { b: 2, a: 1 } }],
     };
     expect(fingerprint(a)).toBe(fingerprint(b));
+  });
+});
+
+describe("fingerprint and reasoning", () => {
+  test("a request sent back with reasoning matches a recording without it", () => {
+    const signed = { ...thinkingPart("chain of thought"), signature: "sig" };
+    const redacted = { type: ContentType.RedactedThinking, text: "opaque" };
+    const toolCalls = [{ id: "c1", name: "t", arguments: {} }];
+    const withReasoning = call(
+      [
+        userMessage("u"),
+        { role: Role.Assistant, content: [signed, redacted, textPart("a")] },
+        { role: Role.Assistant, content: [signed], toolCalls },
+      ],
+      "x",
+    );
+    const without = call(
+      [userMessage("u"), { role: Role.Assistant, content: [textPart("a")] }, { role: Role.Assistant, content: [], toolCalls }],
+      "x",
+    );
+    expect(fingerprint(withReasoning)).toBe(fingerprint(without));
+    expect(withReasoning.prompt[1]!.content).toHaveLength(3);
   });
 });
 
@@ -260,6 +296,8 @@ describe("loadFromStore", () => {
     expect(rec.calls[0]?.prompt[0]?.content[0]?.text).toBe("q1");
     expect(rec.calls[0]?.response.message.content[0]?.text).toBe("a1");
     expect(rec.calls[0]?.response.usage.inputTokens).toBe(3);
+    // Earlier versions recorded galdor's stop reason as the finish_reasons string.
+    expect(rec.calls[0]?.response.stopReason).toBe(StopReason.EndTurn);
 
     // The reconstructed recording is replayable.
     const p = new ReplayProvider(rec.calls, "strict");
@@ -286,4 +324,130 @@ describe("loadFromStore", () => {
     expect(() => loadFromStore(store, "run1")).toThrow(NoContentError);
     store.close();
   });
+
+  test("reads spans recorded with the semantic conventions' content attributes", () => {
+    const store = Store.open(":memory:");
+    store.insertSpans([
+      {
+        spanId: "s1",
+        traceId: "t1",
+        parentSpanId: "",
+        name: "chat m",
+        startTimeUnixNano: 1n,
+        endTimeUnixNano: 2n,
+        statusCode: "ok",
+        statusMessage: "",
+        runId: "run1",
+        events: [],
+        attributes: {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.request.model": "m",
+          "gen_ai.response.model": "m-1",
+          "gen_ai.response.id": "resp-1",
+          "gen_ai.response.finish_reasons": ["tool_call"],
+          "galdor.response.stop_reason": "tool_use",
+          "gen_ai.usage.input_tokens": 3,
+          "gen_ai.usage.output_tokens": 4,
+          "gen_ai.usage.cache_read.input_tokens": 2,
+          "gen_ai.usage.reasoning.output_tokens": 1,
+          "gen_ai.input.messages": `[{"role":"user","parts":[{"type":"text","content":"weather?"}]}]`,
+          "gen_ai.output.messages": `[{"role":"assistant","parts":[{"type":"tool_call","id":"c1","name":"weather","arguments":{"city":"Lima"}}]}]`,
+          "gen_ai.tool.definitions": `[{"type":"function","name":"weather","parameters":{"type":"object"}}]`,
+          "galdor.request.tool_choice": "auto",
+        },
+      },
+    ]);
+    const rec = loadFromStore(store, "run1");
+    store.close();
+    const c = rec.calls[0]!;
+    expect(c.prompt).toEqual([userMessage("weather?")]);
+    expect(c.tools).toEqual([{ name: "weather", description: "", schema: { type: "object" } }]);
+    expect(c.toolChoice).toBe("auto");
+    expect(c.response.id).toBe("resp-1");
+    expect(c.response.model).toBe("m-1");
+    expect(c.response.stopReason).toBe(StopReason.ToolUse);
+    expect(c.response.usage).toEqual({ inputTokens: 3, outputTokens: 4, cacheCreationTokens: 0, cacheReadTokens: 2, reasoningTokens: 1 });
+    expect(c.response.message.toolCalls).toEqual([{ id: "c1", name: "weather", arguments: { city: "Lima" } }]);
+  });
+
+  test("a run recorded through instrumentProvider replays against the same requests", async () => {
+    const tracing = setupTracing(":memory:", { checkpointIntervalMs: 0 });
+    const tools: ToolDef[] = [{ name: "lookup", description: "Look it up", schema: { type: "object" } }];
+    let turn = 0;
+    const live: Provider = {
+      name: () => "anthropic",
+      capabilities: () => ({}) as Capabilities,
+      async generate(): Promise<Response> {
+        turn++;
+        if (turn === 1) {
+          return {
+            message: {
+              role: Role.Assistant,
+              content: [{ type: "thinking", text: "need a lookup", signature: "sig" }],
+              toolCalls: [{ id: "c1", name: "lookup", arguments: { q: "x" } }],
+            },
+            stopReason: StopReason.ToolUse,
+            usage: usage(),
+            model: "m",
+            id: "msg_1",
+          };
+        }
+        return { message: assistantMessage("done"), stopReason: StopReason.EndTurn, usage: usage(), model: "m" };
+      },
+      async *stream(): AsyncIterable<Event> {
+        yield { type: EventType.ContentDelta, contentDelta: "streamed" };
+        yield { type: EventType.MessageStop, stopReason: StopReason.EndTurn, usage: usage(), model: "m" };
+      },
+    };
+    const traced = instrumentProvider(live, tracing.tracer, { captureContent: true, captureReasoning: true });
+    const first: Request = { model: "m", messages: [systemMessage("sys"), userMessage("q")], tools, toolChoice: "auto" };
+    const third: Request = { model: "m", messages: [userMessage("stream please")] };
+    let r1: Response | undefined;
+    let second: Request | undefined;
+    // The calls share a trace, as they do inside a traced graph run. Span start
+    // times have millisecond resolution, so the calls are spaced apart to keep
+    // their recorded order unambiguous.
+    const g = new Graph<{ n: number }>()
+      .addNode("calls", async (st, ctx) => {
+        r1 = await traced.generate(first, ctx);
+        await Bun.sleep(3);
+        second = {
+          ...first,
+          messages: [...first.messages, r1.message, { role: Role.Tool, toolCallId: "c1", content: [{ type: "text", text: "found" }] }],
+        };
+        await traced.generate(second, ctx);
+        await Bun.sleep(3);
+        await collectStream(traced.stream(third, ctx));
+        return st;
+      })
+      .addEdge(START, "calls")
+      .addEdge("calls", END)
+      .compile();
+    await g.invoke({ n: 0 }, { runId: "run-rec", hooks: traceHooks(tracing.tracer) });
+
+    const rec = loadFromStore(tracing.store, "run-rec");
+    await tracing.shutdown();
+    expect(rec.calls).toHaveLength(3);
+
+    const p = new ReplayProvider(rec.calls, "strict");
+    const replayed = await p.generate(first);
+    expect(replayed.message).toEqual(r1!.message);
+    expect(replayed.id).toBe("msg_1");
+    expect(messageTextOf(await p.generate(second!))).toBe("done");
+    expect(messageTextOf(await p.generate(third))).toBe("streamed");
+  });
+
+  test("an empty and an absent tool-call list fingerprint the same", () => {
+    const withEmpty = call([{ role: Role.Assistant, content: [textOnly("x")], toolCalls: [] }], "a");
+    const withAbsent = call([{ role: Role.Assistant, content: [textOnly("x")] }], "a");
+    expect(fingerprint(withEmpty)).toBe(fingerprint(withAbsent));
+  });
 });
+
+function textOnly(text: string): Message["content"][number] {
+  return { type: "text", text };
+}
+
+function messageTextOf(r: Response): string {
+  return r.message.content.map((p) => p.text ?? "").join("");
+}

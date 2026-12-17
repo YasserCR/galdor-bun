@@ -6,9 +6,9 @@
  * ({@link llmJudge}), and adapters ({@link scorerFunc}, {@link named}).
  */
 
-import { judgeCall } from "../internal/judgecall.ts";
+import { DEFAULT_MAX_TOKENS, JudgeTruncatedError, judgeCall } from "../internal/judgecall.ts";
 import type { Provider } from "../provider/index.ts";
-import { messageText, userMessage } from "../schema/index.ts";
+import { type Message, messageText, userMessage } from "../schema/index.ts";
 import { type Case, EvalError, type Score, type Scorer } from "./types.ts";
 
 // ── exactMatch ────────────────────────────────────────────────────────────────
@@ -178,7 +178,12 @@ export interface LLMJudgeOptions {
   nameOverride?: string;
   /** Minimum normalized score (in [0, 1]) that counts as a pass. Default 0.7. */
   passThreshold?: number;
-  /** Caps the judge's reply length. Default 32. */
+  /**
+   * Caps the judge's output, reasoning included. Default 2048: the reply is a
+   * number, but a reasoning model thinks before it answers. A judge that runs
+   * out of tokens before answering makes `score` throw an {@link EvalError}
+   * naming `maxTokens`, not return a zero score.
+   */
   maxTokens?: number;
 }
 
@@ -200,7 +205,8 @@ Respond with ONLY a single integer between 0 and 100. No prose. No punctuation. 
  * {@link LLMJudgeOptions}.
  * @returns A {@link Scorer} named by `opts.nameOverride` or `"llm_judge"`.
  * Unparseable judge replies degrade to a failing score of 0 (no throw); a
- * provider error or missing provider/model throws an {@link EvalError}.
+ * provider error, a judge that runs out of tokens before answering, or a
+ * missing provider/model throws an {@link EvalError}.
  * @example
  * ```ts
  * const judge = llmJudge({ provider, model: "fast-judge", rubric: "Is it correct?" });
@@ -215,7 +221,7 @@ export function llmJudge(opts: LLMJudgeOptions): Scorer {
       let threshold = opts.passThreshold ?? 0;
       if (threshold <= 0) threshold = 0.7;
       let maxTok = opts.maxTokens ?? 0;
-      if (maxTok <= 0) maxTok = 32;
+      if (maxTok <= 0) maxTok = DEFAULT_MAX_TOKENS;
 
       let sys = JUDGE_SYSTEM_BASE;
       if (opts.rubric && opts.rubric !== "") {
@@ -224,17 +230,19 @@ export function llmJudge(opts: LLMJudgeOptions): Scorer {
       const user = buildJudgeUserPrompt(c, actual);
 
       let raw: string;
+      let reply: Message;
+      let cut: boolean;
       try {
         // judgeCall also rejects a nullish provider or empty model: both are
         // typed as required, but a caller can still slip one through a cast.
-        const reply = await judgeCall(
+        ({ message: reply, cut } = await judgeCall(
           opts.provider,
           opts.model,
           sys,
           userMessage(user),
           maxTok,
           signal !== undefined ? { signal } : undefined,
-        );
+        ));
         raw = messageText(reply);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -242,6 +250,9 @@ export function llmJudge(opts: LLMJudgeOptions): Scorer {
       }
 
       const n = parseJudgeScore(raw);
+      if (n === null && cut) {
+        throw new EvalError(`llm_judge: ${new JudgeTruncatedError(maxTok).message}`);
+      }
       if (n === null) {
         return {
           value: 0,

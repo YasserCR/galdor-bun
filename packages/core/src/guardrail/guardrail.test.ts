@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { NodeError } from "../graph/index.ts";
+import type { Capabilities, Event, Provider, Request, Response } from "../provider/index.ts";
 import { assistantMessage, ContentType, type Message, messageText, Role, userMessage } from "../schema/index.ts";
 import { TestProvider } from "../testprovider/index.ts";
 import {
@@ -286,7 +287,7 @@ describe("llmJudge", () => {
     await llmJudge({ provider: p, model: "judge-1", maxTokens: 4 }).checkInput(userMessage("hi"));
     const [first, second] = p.requests();
     expect(first!.model).toBe("judge-1");
-    expect(first!.maxTokens).toBe(16);
+    expect(first!.maxTokens).toBe(2048);
     expect(first!.messages[0]!.role).toBe(Role.System);
     expect(messageText(first!.messages[0]!)).toContain("Policy:\nno secrets");
     expect(second!.maxTokens).toBe(4);
@@ -344,4 +345,75 @@ describe("classifyJudgeReply", () => {
       expect(classifyJudgeReply(input)).toBe(want as never);
     });
   }
+});
+
+/**
+ * Answers like a reasoning model whose output cap ran out while it was
+ * thinking: no text, stop reason max_tokens. It keeps the cap it was given.
+ */
+class TruncatingJudge implements Provider {
+  maxTokens = 0;
+  /** Text written before the cap cut the reply off; none by default. */
+  constructor(readonly text = "") {}
+  name() {
+    return "truncating";
+  }
+  capabilities(): Capabilities {
+    return {
+      streaming: false,
+      toolCalling: false,
+      structuredOutput: false,
+      promptCaching: false,
+      visionInput: false,
+      reasoning: true,
+      maxContextTokens: 0,
+    };
+  }
+  async generate(req: Request): Promise<Response> {
+    this.maxTokens = req.maxTokens ?? 0;
+    return {
+      message: {
+        role: Role.Assistant,
+        content: [
+          { type: ContentType.Thinking, text: "Let me think" },
+          ...(this.text ? [{ type: ContentType.Text, text: this.text }] : []),
+        ],
+      },
+      stopReason: "max_tokens",
+      usage: { inputTokens: 1, outputTokens: 2048, cacheCreationTokens: 0, cacheReadTokens: 0 },
+      model: "x",
+    };
+  }
+  async *stream(): AsyncIterable<Event> {
+    throw new Error("not used");
+  }
+}
+
+describe("llmJudge — truncated reply", () => {
+  test("a judge out of tokens is an evaluation failure, not a block", async () => {
+    const p = new TruncatingJudge();
+    const err = await rejection(async () => llmJudge({ provider: p, model: "x" }).checkInput(userMessage("hello")));
+    expect(err).toBeInstanceOf(GuardEvalError);
+    expect(isEvalFailed(err)).toBe(true);
+    expect(isBlocked(err)).toBe(false);
+    expect((err as Error).message).toContain("maxTokens");
+    expect(p.maxTokens).toBe(2048);
+  });
+});
+
+describe("llmJudge — reply cut off after some text", () => {
+  test("no verdict before the cut is an evaluation failure, not a block", async () => {
+    const judge = llmJudge({ provider: new TruncatingJudge("The message mentions a password, so the policy"), model: "x" });
+    const err = await rejection(async () => judge.checkInput(userMessage("hello")));
+    expect(err).toBeInstanceOf(GuardEvalError);
+    expect(isBlocked(err)).toBe(false);
+    expect((err as Error).message).toContain("maxTokens");
+  });
+
+  test("a verdict given before the cut still counts", async () => {
+    const judge = llmJudge({ provider: new TruncatingJudge("BLOCK\n\nThe message shares a"), model: "x" });
+    const err = await rejection(async () => judge.checkInput(userMessage("hello")));
+    expect(err).toBeInstanceOf(JudgeBlockedError);
+    expect(isEvalFailed(err)).toBe(false);
+  });
 });

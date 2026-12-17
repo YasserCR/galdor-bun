@@ -192,3 +192,40 @@ describe("AnthropicProvider.stream", () => {
     expect(resp.usage.cacheReadTokens).toBe(22);
   });
 });
+
+describe("AnthropicProvider.generate — native structured output", () => {
+  const reply = {
+    id: "msg_1",
+    type: "message",
+    role: "assistant",
+    content: [{ type: "tool_use", id: "tu_1", name: "person", input: { query: "Ada" } }],
+    stop_reason: "tool_use",
+    usage: { input_tokens: 5, output_tokens: 7 },
+  };
+  const request = (model: string) => ({
+    model,
+    messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "Look up Ada" }] }],
+    tools: [{ name: "person", description: "look up a person", schema: { type: "object" } }],
+    responseFormat: { type: "json_schema" as const, name: "person", schema: { type: "object" } },
+  });
+
+  test("a model that takes the format natively keeps the caller's tool call named like the schema", async () => {
+    const url = serve(() => Response.json({ ...reply, model: "claude-sonnet-5-5" }));
+    const resp = await newAnthropic({ apiKey: "sk-test", baseURL: url }).generate(request("claude-sonnet-5-5"));
+    expect(resp.message.toolCalls?.map((c) => c.name)).toEqual(["person"]);
+    expect(messageText(resp.message)).toBe("");
+  });
+
+  test("a model that takes the forced tool still reads the structured JSON as text", async () => {
+    const url = serve(() =>
+      Response.json({
+        ...reply,
+        model: "claude-haiku-4-5",
+        content: [{ type: "tool_use", id: "tu_1", name: "person", input: { name: "Ada" } }],
+      }),
+    );
+    const resp = await newAnthropic({ apiKey: "sk-test", baseURL: url }).generate(request("claude-haiku-4-5"));
+    expect(messageText(resp.message)).toBe('{"name":"Ada"}');
+    expect(resp.message.toolCalls ?? []).toEqual([]);
+  });
+});

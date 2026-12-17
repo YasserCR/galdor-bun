@@ -2,7 +2,8 @@
  * Normalizes failed OpenAI HTTP responses into galdor's typed {@link APIError}
  * hierarchy. Maps the raw status code to an {@link ErrorKind}, then refines that
  * kind from OpenAI's structured `error.type` / `error.code` body when present,
- * appends the upstream cause a gateway reports in `error.metadata`, keeps the raw
+ * never letting a generic body type downgrade a 401/403/429, appends the
+ * upstream cause a gateway reports in `error.metadata`, keeps the raw
  * body when it is not an error envelope at all, and surfaces any `Retry-After`
  * hint.
  */
@@ -100,10 +101,22 @@ function kindForStatus(code: number): ErrorKind {
 }
 
 /**
+ * Whether replacing the status-derived kind with the body-derived one would lose
+ * information: a 401/403 or 429 stays an auth or rate-limit error even when the
+ * body carries the generic `invalid_request_error` type, which OpenAI sends for a
+ * bad API key.
+ */
+function downgrades(fromStatus: ErrorKind, fromBody: ErrorKind): boolean {
+  return fromBody === "invalid_request" && (fromStatus === "auth" || fromStatus === "rate_limited");
+}
+
+/**
  * Refine an error classification from OpenAI's structured `error.type` and
  * `error.code` fields, used when the bare status code is too ambiguous to
  * classify on its own — for example, some OpenAI-compatible backends report a
- * blown context window as a generic 400.
+ * blown context window as a generic 400. The specific code is checked before the
+ * type: OpenAI reports a bad API key as type `invalid_request_error` with code
+ * `invalid_api_key`.
  *
  * @param t - The OpenAI `error.type` discriminator, if any.
  * @param code - The OpenAI `error.code` discriminator, if any.
@@ -111,9 +124,17 @@ function kindForStatus(code: number): ErrorKind {
  * recognized and the caller should fall back to the status-based kind.
  */
 export function kindForType(t: string | undefined, code: string | undefined): ErrorKind | undefined {
+  switch (code) {
+    case "context_length_exceeded":
+      return "context_window";
+    case "rate_limit_exceeded":
+      return "rate_limited";
+    case "invalid_api_key":
+      return "auth";
+  }
   switch (t) {
     case "invalid_request_error":
-      return code === "context_length_exceeded" ? "context_window" : "invalid_request";
+      return "invalid_request";
     case "authentication_error":
     case "permission_error":
       return "auth";
@@ -123,14 +144,6 @@ export function kindForType(t: string | undefined, code: string | undefined): Er
     case "server_error":
     case "internal_server_error":
       return "server";
-  }
-  switch (code) {
-    case "context_length_exceeded":
-      return "context_window";
-    case "rate_limit_exceeded":
-      return "rate_limited";
-    case "invalid_api_key":
-      return "auth";
   }
   return undefined;
 }
@@ -186,7 +199,7 @@ export async function normalizeHTTPError(res: ResponseLike, providerName: string
   if (envMessage !== "") {
     message = envMessage;
     const k = kindForType(str(env?.type) || undefined, errorCodeText(env?.code));
-    if (k) kind = k;
+    if (k && !downgrades(kind, k)) kind = k;
   }
   const meta = formatErrorMetadata(env?.metadata);
   if (meta !== "") message = message !== "" ? `${message} (${meta})` : meta;

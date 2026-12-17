@@ -77,7 +77,7 @@ const report = await run({
 });
 ```
 
-The judge is asked to rate 0–100 and reply with a bare integer; the score is normalised to 0–1. `passThreshold` defaults to **0.7** and `maxTokens` to **32** — enough for a number, not enough for an essay.
+The judge is asked to rate 0–100 and reply with a bare integer; the score is normalised to 0–1. `passThreshold` defaults to **0.7** and `maxTokens` to **2048**. The cap counts the judge's reasoning, which models that think by default spend before they answer, so leave it generous on a reasoning judge. A judge that runs out of tokens before it gives a score, with or without some text first, makes `score` throw an `EvalError` whose message names `maxTokens`; the runner records it as a scorer error, not as a score of 0.
 
 A judge is a model, so it's inconsistent, biased toward verbose answers, and costs money per case. Use it where deterministic scoring genuinely can't reach, and pin the judge model — changing it changes every historical number.
 
@@ -170,3 +170,4 @@ await run({ dataset, subject, scorers, parallel: 1, timeoutPerCaseMs: 30_000 });
 - **`parallel: 0` means 4.** For serial execution pass `1`.
 - **`passThreshold: 0` is unrepresentable** — it becomes 0.7.
 - **Judge scores move when the judge model moves.** Pin it, and re-baseline when you change it.
+- **A judge that runs out of tokens is an error, not a fail.** Raise `maxTokens` if a reasoning judge hits the cap before it gives a score; a score given before the cut still counts.

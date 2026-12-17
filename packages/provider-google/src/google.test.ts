@@ -57,7 +57,8 @@ describe("GoogleProvider.generate", () => {
     // response parsing
     expect(messageText(resp.message)).toBe("the answer");
     expect(resp.message.toolCalls?.[0]).toEqual({ id: "gfc_1_add", name: "add", arguments: { a: 1, b: 2 } });
-    expect(resp.stopReason).toBe("end_turn");
+    // Gemini ends a tool-calling turn with STOP; the adapter reports tool_use.
+    expect(resp.stopReason).toBe("tool_use");
     expect(resp.usage.inputTokens).toBe(10);
     expect(resp.usage.outputTokens).toBe(5);
 

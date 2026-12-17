@@ -1,8 +1,11 @@
 # @galdor/provider-openai
 
-The [OpenAI](https://platform.openai.com/docs) (Chat Completions API) provider
-adapter for [galdor](https://github.com/YasserCR/galdor-bun). Implements the core
-`Provider` interface, so it drops into any graph, agent, or council.
+The [OpenAI](https://platform.openai.com/docs) provider adapter for
+[galdor](https://github.com/YasserCR/galdor-bun), over the
+[Chat Completions API](https://platform.openai.com/docs/api-reference/chat) and the
+[Responses API](https://platform.openai.com/docs/api-reference/responses).
+Implements the core `Provider` interface, so it drops into any graph, agent, or
+council.
 
 Because it speaks the Chat Completions wire format, it also targets
 **OpenAI-compatible** endpoints (Groq, Together, MiniMax, Mistral, DeepSeek,
@@ -27,7 +30,7 @@ import { userMessage, messageText } from "@galdor/core/schema";
 const provider = newOpenAI({ apiKey: process.env.OPENAI_API_KEY! });
 
 const res = await provider.generate({
-  model: "gpt-4o-mini",
+  model: "gpt-4.1-mini",
   messages: [userMessage("Explain MCP in one sentence.")],
 });
 console.log(messageText(res.message), res.usage);
@@ -57,6 +60,41 @@ so the actual cause always reaches the caller.
 The token cap (`maxTokens`) is sent as `max_completion_tokens` to OpenAI's own
 endpoint (`https://api.openai.com/...`) and as `max_tokens` to every other
 `baseURL`.
+
+### The Responses API
+
+Chat Completions is the default. Set `api: API.Responses` to use `/v1/responses`
+instead. OpenAI's GPT-6 models need it to use function tools with reasoning:
+Chat Completions rejects that combination with a 400.
+
+```ts
+import { API, newOpenAI } from "@galdor/provider-openai";
+
+const provider = newOpenAI({ apiKey: process.env.OPENAI_API_KEY!, api: API.Responses });
+const res = await provider.generate({
+  model: "gpt-6-luna",
+  tools,
+  reasoning: { enabled: true, effort: "medium" },
+  messages,
+});
+```
+
+Everything in the request maps the same way, with these differences:
+
+- Requests are sent with `store: false`: OpenAI keeps no conversation state, and
+  the whole history goes with every request, as with Chat Completions.
+- Reasoning comes back as thinking parts: the reasoning summary as the text, the
+  encrypted reasoning as `signature`. Keep the assistant message as returned and
+  send it back on the next turn; the model then continues from its own reasoning
+  across tool calls.
+- `stopSequences` is rejected with an `InvalidRequestError`: the Responses API
+  has no stop sequences.
+- `maxTokens` is sent as `max_output_tokens`, which the API requires to be at
+  least 16.
+
+OpenAI-compatible servers mostly implement Chat Completions only, so keep the
+default when `baseURL` points elsewhere. With `@galdor/providerset`, the provider
+name `openai-responses` selects this mode.
 
 > Tip: [`@galdor/providerset`](https://www.npmjs.com/package/@galdor/providerset)
 > resolves these aliases by name (`groq`, `ollama`, …) with the right preset

@@ -102,6 +102,75 @@ describe("Store", () => {
     st.close();
   });
 
+  test("statsBy groups provider spans recorded in the current and the earlier form", () => {
+    const st = Store.open(":memory:");
+    st.insertSpans([
+      span({
+        spanId: "r1",
+        traceId: "t1",
+        runId: "run-A",
+        name: "invoke_workflow",
+        startTimeUnixNano: 0n,
+        endTimeUnixNano: 1000n,
+        attributes: { "galdor.run.id": "run-A", "gen_ai.operation.name": "invoke_workflow" },
+      }),
+      // The shape galdor recorded before it followed the GenAI semantic conventions.
+      span({
+        spanId: "a1",
+        traceId: "t1",
+        parentSpanId: "r1",
+        name: "galdor.provider.generate",
+        startTimeUnixNano: 10n,
+        endTimeUnixNano: 110n,
+        attributes: { "galdor.provider.name": "anthropic", "gen_ai.request.model": "claude-haiku-4-5" },
+      }),
+      span({
+        spanId: "a2",
+        traceId: "t1",
+        parentSpanId: "r1",
+        name: "chat claude-haiku-4-5",
+        startTimeUnixNano: 120n,
+        endTimeUnixNano: 220n,
+        attributes: {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.provider.name": "anthropic",
+          "gen_ai.request.model": "claude-haiku-4-5",
+        },
+      }),
+      span({
+        spanId: "o1",
+        traceId: "t1",
+        parentSpanId: "r1",
+        name: "chat gpt-4.1-mini",
+        statusCode: "error",
+        startTimeUnixNano: 250n,
+        endTimeUnixNano: 1250n,
+        attributes: {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.provider.name": "openai",
+          "gen_ai.request.model": "gpt-4.1-mini",
+          "error.type": "rate_limited",
+        },
+      }),
+      // A tool span, excluded from provider rollups.
+      span({
+        spanId: "tool1",
+        traceId: "t1",
+        parentSpanId: "r1",
+        name: "execute_tool math",
+        attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "math" },
+      }),
+    ]);
+    const byProvider = st.statsBy("provider");
+    expect(byProvider.map((r) => [r.key, r.spanCount])).toEqual([
+      ["anthropic", 2],
+      ["openai", 1],
+    ]);
+    const byModel = st.statsBy("model");
+    expect(byModel.map((r) => r.key)).toEqual(["claude-haiku-4-5", "gpt-4.1-mini"]);
+    st.close();
+  });
+
   test("spansSince + maxSpanRowid advance a tail cursor", () => {
     const st = Store.open(":memory:");
     st.insertSpans([span({ spanId: "a", traceId: "t1", runId: "r1" })]);

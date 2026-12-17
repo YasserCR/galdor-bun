@@ -11,11 +11,11 @@
  * and each node emit spans too, and then query the same store to reconstruct
  * and print the span tree:
  *
- *   galdor.graph.run
+ *   invoke_workflow
  *   ├── galdor.graph.node (research)
- *   │   └── galdor.provider.generate
+ *   │   └── chat {model}
  *   └── galdor.graph.node (summarize)
- *       └── galdor.provider.generate
+ *       └── chat {model}
  *
  * No collector and no network are involved — the spans live entirely in process.
  */

@@ -20,7 +20,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { runDuration, runStatus, Store, spanDuration } from "@galdor/core/store";
 import { parseYAML } from "./yaml.ts";
 
-const VERSION = "0.0.0";
+const VERSION = "0.7.0";
 
 /** True when running under the Bun runtime; false under Node (and elsewhere). */
 const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
@@ -550,7 +550,10 @@ function spanExtras(s: ReturnType<Store["spansForRun"]>[number]): string {
   };
   str("galdor.span.label", "label");
   str("galdor.node.name", "node");
-  str("galdor.provider.name", "provider");
+  // gen_ai.provider.name; runs recorded by earlier galdor versions carry
+  // galdor.provider.name instead.
+  if (typeof a["gen_ai.provider.name"] === "string" && a["gen_ai.provider.name"] !== "") str("gen_ai.provider.name", "provider");
+  else str("galdor.provider.name", "provider");
   str("gen_ai.tool.name", "tool");
   num("gen_ai.usage.input_tokens", "in");
   num("gen_ai.usage.output_tokens", "out");

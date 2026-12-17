@@ -144,7 +144,7 @@ export class MemoryCheckpointer<S> implements Checkpointer<S> {
 
   /** @param limit - per-run retention cap; `<= 0` means unbounded. */
   constructor(limit = 0) {
-    this.#limit = limit < 0 ? 0 : limit;
+    this.#limit = Math.max(limit, 0);
   }
 
   /**

@@ -11,6 +11,207 @@ hygiene (docs, build metadata).
 
 ## [Unreleased]
 
+### Security
+
+- **`zod` raised to `^4.6.6`** in every package that depends on it. Earlier
+  releases can exhaust memory while validating oversized constrained
+  collections
+  ([GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)).
+
+### Added
+
+- **`@galdor/provider-openai`: the Responses API.** Set `api: API.Responses`
+  to send requests to `/v1/responses` instead of `/v1/chat/completions`, which
+  stays the default. OpenAI's GPT-6 models need it to use function tools with
+  reasoning. Requests are sent with `store: false`, and the encrypted
+  reasoning comes back as signed thinking parts that carry the model's
+  reasoning across tool calls when the assistant message is sent back; the
+  encrypted reasoning is asked for only from models that reason, since OpenAI
+  rejects the request for the GPT-4, GPT-3.5 and ChatGPT models. Streaming,
+  tools, structured output, vision and reasoning are supported;
+  stop sequences are rejected, because the API has none. `@galdor/providerset`
+  selects this mode with the provider name `openai-responses`.
+- **`@galdor/core/compact`: context compaction.** `window` keeps the latest
+  messages; `summarize` replaces older turns with a model-written summary once
+  the conversation passes a token threshold, can keep chosen tool results word
+  for word, and reports the tokens it spent. Neither separates a tool call
+  from its results.
+- **`@galdor/core/skill`: Agent Skills.** Loads `SKILL.md` skill directories in
+  the open Agent Skills format. `scan` finds skills under several roots in
+  priority order and is lenient the way agent clients are expected to be,
+  reporting what it let through in `warnings`; `validate` applies the
+  specification's rules. `SkillSet.prompt` lists the skills for the system
+  prompt, and `SkillSet.tools` gives the model `activate_skill`, which returns
+  a skill's instructions and file list, and `read_skill_file`, which reads a
+  bundled file without leaving the skill's directory. Scripts are never run.
+- **`@galdor/core/agent`: compaction, budgets, approvals, client tools and
+  streaming.**
+  - `compact` shortens the conversation before each model call.
+  - `State.usage` totals the run's tokens; `tokenBudget` stops the loop once
+    it is reached, and `run` throws `TokenBudgetError`.
+  - `needsApproval` picks tool calls a person must approve. `approve` asks
+    while the run waits; without it the run pauses with the graph's
+    `InterruptedError`, whose `state` is the paused `State`. Read the waiting
+    calls with `pendingToolCalls`, put decisions in `State.approvals`, and
+    continue through `resume` or by invoking again with that state. Denied
+    calls reach the model as a denial. Resuming without a decision for every
+    waiting call fails with `ApprovalPendingError`.
+  - `clientTools` declares tools the caller runs: the loop stops with their
+    calls waiting, and `run` throws `ClientToolCallsError` carrying them.
+  - `onStream` streams each model call and passes on every event.
+- **`@galdor/core/observability`: GenAI client metrics.** With a `meter` in
+  `InstrumentOptions`, the wrappers record inference duration, time to first
+  chunk, per-call token histograms, token usage counters (input, output, cache
+  read, cache write, reasoning) and tool execution duration, with the
+  conventions' names, attributes and bucket boundaries. `instrumentTool` and
+  `instrumentRegistry` now take the same options as `instrumentProvider`.
+- **`@galdor/core/observability`: `asAgent`.** Passed to `traceHooks`, it names
+  the run span `invoke_agent {name}` with `gen_ai.agent.name` and
+  `gen_ai.agent.description`, and stamps the agent name on the provider and
+  tool spans and metrics inside the run. `withAgentName` does the same for
+  spans started under a context, without a graph.
+- **`@galdor/core/observability`: `decodeInputMessages`,
+  `decodeOutputMessages`, `decodeToolDefinitions` and `operationOf`** read
+  recorded spans back: the first three turn the content attributes into
+  `schema` values, `operationOf` tells which operation a stored span records,
+  for runs recorded by this and earlier versions.
+- **`Response.id` and `Event.responseId`**, the provider's identifier for the
+  response, filled by the Anthropic, OpenAI (both APIs) and Gemini adapters
+  and recorded as `gen_ai.response.id`.
+- **`Usage.reasoningTokens`**, the output tokens spent reasoning, filled by the
+  OpenAI (both APIs) and Gemini adapters when they report them.
+- **`usageAdd`** sums the usage of several calls.
+- **`withCallId` and `callIdFromContext`.** `executeCalls` puts the model's call
+  ID in the context of each tool it runs.
+- **`ReasoningEffort` gains `"xhigh"` and `"max"`**, accepted by recent Claude
+  and OpenAI reasoning models.
+
+### Changed
+
+- **Breaking for trace queries: telemetry follows the OpenTelemetry GenAI
+  semantic conventions (v1.45.0).** Span names, span kinds, attributes and the
+  recorded content are the ones the conventions define, so dashboards, alerts
+  and queries built on the previous names need updating. The dashboard,
+  `scry` and replay read runs recorded in either form.
+
+  | Before | Now |
+  |---|---|
+  | span `galdor.provider.generate`, `galdor.provider.stream` | `chat {model}`, kind `CLIENT` |
+  | span `galdor.tool.execute` | `execute_tool {tool}`, kind `INTERNAL` |
+  | span `galdor.graph.run` | `invoke_workflow`, or `invoke_agent {name}` with `asAgent` |
+  | `gen_ai.system`, `galdor.provider.name` (adapter name) | `gen_ai.provider.name` (`anthropic`, `openai`, `gcp.gemini`, `aws.bedrock`, ...) |
+  | `gen_ai.prompt` (galdor JSON) | `gen_ai.input.messages` |
+  | `gen_ai.completion` (galdor JSON) | `gen_ai.output.messages` |
+  | `gen_ai.reasoning` | `reasoning` parts in `gen_ai.output.messages` |
+  | `gen_ai.request.tools` | `gen_ai.tool.definitions` |
+  | `gen_ai.request.tool_choice` | `galdor.request.tool_choice` |
+  | `gen_ai.response.finish_reasons` = galdor stop reason | `gen_ai.response.finish_reasons` = `["stop"]`, `["length"]`, `["tool_call"]`, `["content_filter"]`; galdor's reason in `galdor.response.stop_reason` |
+  | `gen_ai.tool.input_size_bytes`, `output_size_bytes` | `galdor.tool.input_size_bytes`, `output_size_bytes` |
+
+  New on model-call spans: `gen_ai.operation.name`, `gen_ai.output.type`,
+  `gen_ai.response.id`, `gen_ai.request.max_tokens`, `temperature`, `top_p`,
+  `stop_sequences`, the cache and reasoning token counts,
+  `gen_ai.response.time_to_first_chunk` on streams, and `error.type` on
+  failure. Tool spans add `gen_ai.tool.type`, `gen_ai.tool.description`,
+  `gen_ai.tool.call.id` and, with `captureContent`,
+  `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. The content
+  attributes use the conventions' message format; galdor adds the properties
+  it needs to rebuild a request exactly (signatures, cache markers), so replay
+  works from them. Reasoning is recorded only with `captureReasoning`, both
+  in `gen_ai.output.messages` and, for the earlier assistant turns a request
+  sends back, in `gen_ai.input.messages`; `captureReasoning` without
+  `captureContent` records only the response's reasoning. Replay matches
+  requests without their reasoning parts, so runs recorded without
+  `captureReasoning` replay too. `galdor.tool.input_size_bytes`
+  now counts UTF-8 bytes. A stream its consumer abandons ends its span when the
+  run's signal aborts, with `error.type` `canceled`. The old span-name and
+  attribute constants remain, marked deprecated, for code that reads older
+  runs.
+- **`@galdor/provider-anthropic`: reasoning follows the model.** Claude 4.6 and
+  later, and model IDs the adapter doesn't recognize, now get adaptive
+  thinking: `reasoning.effort` is sent as `output_config.effort` and the
+  reasoning comes back summarized. Claude Opus, Sonnet and Haiku 5.5 rejected
+  the previous `budget_tokens` request with a 400. Haiku 4.5, Opus 4.5 and
+  older models keep the thinking budget.
+- **`@galdor/provider-anthropic`: structured output and forced tool choice on
+  models that reject a forced tool.** Claude Opus and Sonnet 5.5 and later,
+  and Fable and Mythos 5.1 and later, answer a forced `tool_choice` with a
+  400. On them a JSON-schema `responseFormat` is now sent as
+  `output_config.format` (and can be combined with tools and reasoning), and
+  `toolChoice: "required"` is sent as `auto`. On those models the structured
+  JSON arrives as text, so `generate` leaves the reply's tool calls as they
+  are.
+- **`@galdor/provider-bedrock`: reasoning and forced tool choice follow the
+  model, as in `@galdor/provider-anthropic`.** Claude 4.6 and later on Bedrock
+  now get adaptive thinking through `additionalModelRequestFields`
+  (`thinking` and `output_config.effort`) instead of a thinking budget, which
+  Claude 4.7 and later reject. Other model IDs keep `reasoning_config`. On
+  Claude Opus and Sonnet 5.5 and later, and Fable and Mythos 5.1 and later,
+  `toolChoice: "required"` is sent as `auto`.
+- **`@galdor/provider-google`: `reasoning.effort` is sent as `thinkingLevel`**,
+  the thinking control for Gemini 3 and later, which have no other way to set
+  the depth. `reasoning.budget` still maps to `thinkingBudget` when no effort
+  is set.
+- **The dashboard's step view collects model and tool calls at any depth under
+  a node**, marks streamed calls, and shows content it cannot decode as is.
+- **Toolchain: Bun 1.4.5.** The repository is pinned to Bun 1.4.5; CI runs
+  every check on Bun 1.4.5 and 1.3.14. `engines.bun` stays `>= 1.3.0`.
+- **Docs and examples no longer use retired models.** The Gemini docs use
+  `gemini-3.8-flash` and `gemini-3.5-flash-lite`; the OpenAI docs use
+  `gpt-4.1-mini`.
+
+### Fixed
+
+- **LLM judges work on models that think before they answer.** The eval and
+  guardrail LLM judges capped the judge's output at 32 and 16 tokens. Models
+  that reason by default spend those tokens thinking, so the reply came back
+  empty: every eval case scored 0, and every guarded message was blocked. The
+  default cap is now 2048 for both. A judge that still runs out of tokens
+  before it gives its verdict, with or without some text first, is reported as
+  such, naming `maxTokens`: a scorer error in eval, and `GuardEvalError` in
+  guardrail, not a block. A verdict given before the cut still counts.
+- **`@galdor/provider-anthropic`: thinking blocks survive the round trip.** A
+  signed thinking block with empty text — what current Claude models return
+  by default, including when they think without being asked — was dropped
+  from the response, so the next turn of a tool loop went out without it, and
+  failed. In streams, several thinking blocks in one turn were merged into one
+  part, which the API rejects on the next turn, and `redacted_thinking` blocks
+  were lost. Each block now stays a separate part with its own signature.
+- **`@galdor/provider-bedrock`: reasoning blocks survive the round trip.** A
+  signed reasoning block with empty text was dropped, several streamed blocks
+  were merged into one, and encrypted (redacted) reasoning was lost. Each
+  block now stays a separate part with its own signature, and redacted
+  reasoning is kept and sent back.
+- **The dashboard's step view shows streamed model calls.** It listed only
+  `generate` calls.
+- **`@galdor/provider-google`: tools and structured output work with
+  zod-derived schemas.** The JSON Schema `z.toJSONSchema` produces carries
+  `$schema` and `additionalProperties`, which Gemini's `parameters` and
+  `responseSchema` fields reject, so a tool built with `defineTool` or a
+  JSON-schema `responseFormat` from zod failed with a 400. Schemas are now sent as
+  `parametersJsonSchema` and `responseJsonSchema`, which take JSON Schema as is.
+- **`@galdor/provider-google`: a turn that calls tools reports `tool_use`.**
+  Gemini ends it with `STOP`, which was reported as `end_turn`.
+- **`collectStream` keeps `redacted_thinking` parts** from the terminal event,
+  as it already did for thinking parts.
+- **`@galdor/provider-openai`: a bad API key is reported as an `AuthError`
+  again.** OpenAI answers an invalid key with HTTP 401 and a body whose type is
+  the generic `invalid_request_error` (code `invalid_api_key`). The body type
+  overrode the status, so the error read as an invalid request. The error code
+  is now checked before the type, and a generic body type no longer downgrades
+  a 401, 403 or 429.
+- **Docs: resuming with an edited state.** The human-in-the-loop and graph
+  guides passed `overrideState` a function; it takes the state to continue
+  with.
+- **`@galdor/cli`: the compiled binary opens trace stores.** A binary built
+  with `bun build --compile` did not include the `bun:sqlite` driver, so every
+  command that reads a store (`scry`, `ui`, `weave`, `doctor`) failed with
+  ``Cannot find module './driver.bun'``.
+- **`@galdor/cli`: `galdor version` reports the release.** It printed
+  `0.0.0`.
+- **The `okf-rag` example runs on Node.** It used `import.meta.dir`, which only
+  Bun defines; it now uses `import.meta.dirname`.
+
 ## [0.6.0] - 2026-09-29
 
 ### Added

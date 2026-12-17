@@ -699,7 +699,7 @@ export class Window {
 export function estimateTokens(s: string): number {
   if (s === "") return 0;
   const n = Math.floor((s.length + 3) / 4);
-  return n < 1 ? 1 : n;
+  return Math.max(n, 1);
 }
 
 // ── Chunkers ─────────────────────────────────────────────────────────────────

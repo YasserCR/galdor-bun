@@ -15,8 +15,9 @@ import { messageText, Role, StopReason, textPart, thinkingPart, userMessage } fr
 import { TestProvider } from "../testprovider/index.ts";
 import {
   AttrGaldorRunID,
-  AttrGenAICompletion,
-  AttrGenAIPrompt,
+  AttrGaldorStopReason,
+  AttrGenAIInputMessages,
+  AttrGenAIOutputMessages,
   AttrGenAIRequestModel,
   AttrGenAIResponseFinish,
   AttrGenAIUsageInputTokens,
@@ -24,8 +25,6 @@ import {
   instrumentProvider,
   recordGraphSpec,
   SpanGraphNode,
-  SpanGraphRun,
-  SpanProviderGenerate,
   SQLiteSpanExporter,
   setupTracing,
   traceHooks,
@@ -65,9 +64,9 @@ describe("observability tracing", () => {
 
     const spans = tracing.store.spansForRun("run-x");
     const byName = new Map(spans.map((s) => [s.name, s]));
-    const run = byName.get(SpanGraphRun);
+    const run = byName.get("invoke_workflow");
     const node = byName.get(SpanGraphNode);
-    const gen = byName.get(SpanProviderGenerate);
+    const gen = byName.get("chat m");
     expect(run).toBeDefined();
     expect(node).toBeDefined();
     expect(gen).toBeDefined();
@@ -79,7 +78,7 @@ describe("observability tracing", () => {
     // run grouping + captured attributes
     expect(run!.attributes[AttrGaldorRunID]).toBe("run-x");
     expect(gen!.attributes[AttrGenAIRequestModel]).toBe("m");
-    expect(typeof gen!.attributes[AttrGenAIPrompt]).toBe("string");
+    expect(typeof gen!.attributes[AttrGenAIInputMessages]).toBe("string");
 
     await tracing.shutdown();
   });
@@ -124,10 +123,10 @@ describe("observability tracing", () => {
     await traced.generate({ model: "m", messages: [userMessage("q")] });
 
     const span = exporter.getFinishedSpans()[0]!;
-    const completion = span.attributes[AttrGenAICompletion] as string;
+    const completion = span.attributes[AttrGenAIOutputMessages] as string;
     expect(completion).toContain("the answer");
     expect(completion).not.toContain("secret reasoning");
-    expect(completion).not.toContain("thinking");
+    expect(completion).not.toContain("reasoning");
   });
 
   test("completion attribute is skipped when the message is thinking-only", async () => {
@@ -151,7 +150,7 @@ describe("observability tracing", () => {
     await traced.generate({ model: "m", messages: [userMessage("q")] });
 
     const span = exporter.getFinishedSpans()[0]!;
-    expect(span.attributes[AttrGenAICompletion]).toBeUndefined();
+    expect(span.attributes[AttrGenAIOutputMessages]).toBeUndefined();
   });
 
   test("an assistant turn with only tool calls still sets the completion", async () => {
@@ -179,7 +178,7 @@ describe("observability tracing", () => {
     await traced.generate({ model: "m", messages: [userMessage("q")] });
 
     const span = exporter.getFinishedSpans()[0]!;
-    const completion = span.attributes[AttrGenAICompletion] as string;
+    const completion = span.attributes[AttrGenAIOutputMessages] as string;
     expect(completion).toBeDefined();
     expect(completion).toContain("search");
   });
@@ -209,10 +208,11 @@ describe("observability tracing", () => {
     expect(events).toHaveLength(3);
 
     const span = exporter.getFinishedSpans()[0]!;
-    expect(span.attributes[AttrGenAIResponseFinish]).toBe(StopReason.EndTurn);
+    expect(span.attributes[AttrGenAIResponseFinish]).toEqual(["stop"]);
+    expect(span.attributes[AttrGaldorStopReason]).toBe(StopReason.EndTurn);
     expect(span.attributes[AttrGenAIUsageInputTokens]).toBe(3);
     expect(span.attributes[AttrGenAIUsageOutputTokens]).toBe(5);
-    const completion = span.attributes[AttrGenAICompletion] as string;
+    const completion = span.attributes[AttrGenAIOutputMessages] as string;
     expect(completion).toBeDefined();
     expect(completion).toContain("hello world");
   });
@@ -241,10 +241,11 @@ describe("observability tracing", () => {
     }
 
     const span = exporter.getFinishedSpans()[0]!;
-    expect(span.attributes[AttrGenAIResponseFinish]).toBe(StopReason.EndTurn);
+    expect(span.attributes[AttrGenAIResponseFinish]).toEqual(["stop"]);
+    expect(span.attributes[AttrGaldorStopReason]).toBe(StopReason.EndTurn);
     expect(span.attributes[AttrGenAIUsageInputTokens]).toBe(2);
     expect(span.attributes[AttrGenAIUsageOutputTokens]).toBe(4);
-    expect(span.attributes[AttrGenAICompletion]).toBeUndefined();
+    expect(span.attributes[AttrGenAIOutputMessages]).toBeUndefined();
   });
 });
 
@@ -328,5 +329,37 @@ describe("recordGraphSpec", () => {
     expect(final.out).toBe("x");
 
     await tracing.shutdown();
+  });
+});
+
+describe("input reasoning capture", () => {
+  test("the reasoning sent back with earlier turns is recorded only with captureReasoning", async () => {
+    const plain: Provider = {
+      name: () => "plain",
+      capabilities: (): Capabilities => new TestProvider().capabilities(),
+      async generate(_req: Request): Promise<Response> {
+        return {
+          message: { role: Role.Assistant, content: [textPart("ok")] },
+          stopReason: StopReason.EndTurn,
+          usage: { inputTokens: 1, outputTokens: 1, cacheCreationTokens: 0, cacheReadTokens: 0 },
+          model: "m",
+        };
+      },
+      async *stream() {
+        /* unused */
+      },
+    };
+    const signed = { ...thinkingPart("private chain of thought"), signature: "sig-1" };
+    const req: Request = {
+      model: "m",
+      messages: [userMessage("q"), { role: Role.Assistant, content: [signed, textPart("a")] }, userMessage("q2")],
+    };
+    for (const captureReasoning of [false, true]) {
+      const { tracer, exporter } = memoryTracer();
+      await instrumentProvider(plain, tracer, { captureContent: true, captureReasoning }).generate(req);
+      const input = exporter.getFinishedSpans()[0]!.attributes[AttrGenAIInputMessages] as string;
+      expect([captureReasoning, input.includes("private chain of thought")]).toEqual([captureReasoning, captureReasoning]);
+      expect(input).toContain('"content":"a"');
+    }
   });
 });

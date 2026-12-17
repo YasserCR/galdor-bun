@@ -54,6 +54,7 @@ interface ChunkError {
 }
 
 interface ChatChunk {
+  id?: string;
   model?: string;
   choices?: ChunkChoice[];
   usage?: WireUsage;
@@ -132,38 +133,49 @@ export async function* streamChat(
     toolByIdx: new Map(),
   };
 
-  const decoder = new TextDecoder();
   const witness = new StreamWitness();
-  let buffer = "";
+  for await (const rawEvent of sseBlocks(res.body, witness)) {
+    const payload = parseDataLine<ChatChunk>(rawEvent);
+    if (payload === undefined) continue;
+    yield* handleChunk(payload, state);
+  }
 
-  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+  const stray = witness.noStream();
+  if (stray !== undefined) throw noStreamError(providerName, stray);
+
+  yield terminalStop(state);
+}
+
+/**
+ * Split an SSE body into its raw event blocks, feeding each to `witness`.
+ *
+ * Events are separated by a blank line under either LF or CRLF framing, so
+ * OpenAI-compatible backends that emit \r\n boundaries parse cleanly. Some
+ * backends close the connection without a blank-line-terminated final frame;
+ * the leftover text is yielded as a last block so a closing frame is not
+ * dropped.
+ *
+ * @param body - The response body stream.
+ * @param witness - Tally of the frames seen, for the no-stream check.
+ * @returns An async generator of raw event blocks.
+ */
+export async function* sseBlocks(body: ReadableStream<Uint8Array>, witness: StreamWitness): AsyncGenerator<string> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) {
     buffer += decoder.decode(chunk, { stream: true });
-    // SSE events are separated by a blank line. Accept both LF and CRLF framing
-    // so OpenAI-compatible backends that emit \r\n boundaries parse cleanly.
     let m: RegExpExecArray | null;
     while ((m = FRAME_BOUNDARY.exec(buffer)) !== null) {
       const rawEvent = buffer.slice(0, m.index);
       buffer = buffer.slice(m.index + m[0].length);
       FRAME_BOUNDARY.lastIndex = 0;
       witness.observe(rawEvent);
-      const payload = parseDataLine(rawEvent);
-      if (payload === undefined) continue;
-      yield* handleChunk(payload, state);
+      yield rawEvent;
     }
   }
-
-  // Some backends close the connection without a blank-line-terminated final
-  // frame; if the leftover buffer still holds a data line, process it so the
-  // closing usage/finish chunk is not dropped.
   buffer += decoder.decode();
   witness.observe(buffer);
-  const tail = parseDataLine(buffer);
-  if (tail !== undefined) yield* handleChunk(tail, state);
-
-  const stray = witness.noStream();
-  if (stray !== undefined) throw noStreamError(providerName, stray);
-
-  yield terminalStop(state);
+  if (buffer !== "") yield buffer;
 }
 
 /** Caps how much of a non-SSE body is kept for the error. */
@@ -174,7 +186,7 @@ const STRAY_LIMIT = 240;
  * the start of whatever arrived that was not SSE at all, so a 2xx body with no
  * stream in it can fail with that body in the message.
  */
-class StreamWitness {
+export class StreamWitness {
   #frames = 0;
   #stray = "";
 
@@ -206,7 +218,7 @@ class StreamWitness {
 }
 
 /** Describe a successful response that was not a stream. */
-function noStreamError(name: string, body: string): Error {
+export function noStreamError(name: string, body: string): Error {
   if (body === "") return new Error(`${name}: the endpoint answered without a stream and with an empty body`);
   return new Error(`${name}: the endpoint answered without a stream: ${body}`);
 }
@@ -215,7 +227,7 @@ function noStreamError(name: string, body: string): Error {
 const FRAME_BOUNDARY = /\r?\n\r?\n/g;
 
 /** Extract and JSON-parse the `data:` payload of one SSE event block. */
-function parseDataLine(rawEvent: string): ChatChunk | undefined {
+export function parseDataLine<T>(rawEvent: string): T | undefined {
   const dataParts: string[] = [];
   for (const raw of rawEvent.split("\n")) {
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw; // strip CR under CRLF framing
@@ -226,7 +238,7 @@ function parseDataLine(rawEvent: string): ChatChunk | undefined {
   const payload = dataParts.join("\n");
   if (payload === "" || payload === "[DONE]") return undefined;
   try {
-    return JSON.parse(payload) as ChatChunk;
+    return JSON.parse(payload) as T;
   } catch {
     // Skip lines that fail to parse — be permissive about transport hiccups.
     return undefined;
@@ -257,7 +269,7 @@ function* handleChunk(c: ChatChunk, state: StreamState): Generator<Event> {
   // First chunk: synthesize MessageStart, since the stream has no start frame.
   if (!state.started && (state.model !== "" || (c.choices?.length ?? 0) > 0)) {
     state.started = true;
-    yield { type: EventType.MessageStart, model: state.model };
+    yield { type: EventType.MessageStart, model: state.model, ...(c.id ? { responseId: c.id } : {}) };
   }
 
   const ch = c.choices?.[0];

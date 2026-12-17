@@ -13,6 +13,7 @@ import type { RunContext } from "../runtime/context.ts";
 
 const RUN_ID_KEY = "galdor.observability.runId";
 const SPAN_LABEL_KEY = "galdor.observability.spanLabel";
+const AGENT_NAME_KEY = "galdor.observability.agentName";
 /**
  * Key under which the active OpenTelemetry {@link Context} is stored in
  * `RunContext.values`, so that spans started by instrumented providers, tools
@@ -69,5 +70,29 @@ export function withSpanLabel(ctx: RunContext, label: string): RunContext {
  */
 export function spanLabelFromContext(ctx: RunContext): string {
   const v = ctx.values?.get(SPAN_LABEL_KEY);
+  return typeof v === "string" ? v : "";
+}
+
+/**
+ * Returns a context naming the agent the work belongs to. Provider and tool
+ * spans started under it carry `gen_ai.agent.name`, as do their metrics.
+ * {@link traceHooks} with {@link asAgent} sets it for the run.
+ *
+ * @param ctx - The context to derive from.
+ * @param name - Agent name; an empty string is ignored and `ctx` is returned unchanged.
+ * @returns A child context with the agent name attached, or `ctx` if `name` is empty.
+ */
+export function withAgentName(ctx: RunContext, name: string): RunContext {
+  if (name === "") return ctx;
+  return withValue(ctx, AGENT_NAME_KEY, name);
+}
+
+/**
+ * Reads the agent name previously attached with {@link withAgentName}.
+ *
+ * @returns The agent name, or an empty string if none is set.
+ */
+export function agentNameFromContext(ctx: RunContext | undefined): string {
+  const v = ctx?.values?.get(AGENT_NAME_KEY);
   return typeof v === "string" ? v : "";
 }

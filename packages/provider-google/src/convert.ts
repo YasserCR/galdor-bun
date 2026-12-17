@@ -58,7 +58,7 @@ export interface WirePart {
   fileData?: WireFileData;
   functionCall?: WireFunctionCall;
   functionResponse?: WireFunctionResponse;
-  /** Thought-summary marker (Gemini 2.5 thinking models). */
+  /** Thought-summary marker (Gemini thinking models). */
   thought?: boolean;
   /**
    * Opaque token Gemini attaches to a part — `functionCall` parts above all —
@@ -75,10 +75,15 @@ export interface WireContent {
   parts: WirePart[];
 }
 
+/**
+ * Declares a function tool. The parameters go in `parametersJsonSchema`, which
+ * takes JSON Schema as is; the older `parameters` field takes only an OpenAPI
+ * subset and rejects keywords such as `additionalProperties`.
+ */
 interface WireFuncDecl {
   name: string;
   description?: string;
-  parameters?: unknown;
+  parametersJsonSchema?: unknown;
 }
 
 interface WireTool {
@@ -94,8 +99,15 @@ interface WireToolConfig {
   functionCallingConfig?: WireFCCfg;
 }
 
+/**
+ * Controls thinking. `includeThoughts` asks the model to return its thought
+ * summaries; `thinkingLevel` ("low", "medium", "high", ...) sets the depth on
+ * Gemini 3 and later; `thinkingBudget` caps the reasoning tokens, the Gemini
+ * 2.5 control (omitted = the model's dynamic default).
+ */
 interface WireThinkingCfg {
   includeThoughts?: boolean;
+  thinkingLevel?: string;
   thinkingBudget?: number;
 }
 
@@ -106,7 +118,8 @@ interface WireGenerationCfg {
   maxOutputTokens?: number;
   stopSequences?: string[];
   responseMimeType?: string;
-  responseSchema?: unknown;
+  /** JSON Schema as is; `responseSchema` takes only an OpenAPI subset. */
+  responseJsonSchema?: unknown;
   thinkingConfig?: WireThinkingCfg;
 }
 
@@ -162,6 +175,7 @@ export interface GenerateResponse {
   candidates?: WireCandidate[];
   usageMetadata?: WireUsage;
   modelVersion?: string;
+  responseId?: string;
   promptFeedback?: WirePromptFeedback;
   error?: WireErrorBody;
 }
@@ -265,16 +279,18 @@ function buildGenerationConfig(req: Request): WireGenerationCfg | undefined {
       cfg.responseMimeType = "application/json";
     } else if (rf.type === "json_schema") {
       cfg.responseMimeType = "application/json";
-      if (rf.schema !== undefined) cfg.responseSchema = rf.schema;
+      if (rf.schema !== undefined) cfg.responseJsonSchema = rf.schema;
     }
   }
 
   const rc = req.reasoning;
   if (rc?.enabled) {
-    // Gemini is budget-based: ask for thought summaries and, when a budget is
-    // given, cap the reasoning tokens. Effort is ignored.
+    // Ask for thought summaries. Effort becomes thinkingLevel, the Gemini 3+
+    // control; otherwise a budget caps the reasoning tokens (the Gemini 2.5
+    // control). When both are set, effort wins.
     const tc: WireThinkingCfg = { includeThoughts: true };
-    if (rc.budget !== undefined && rc.budget > 0) tc.thinkingBudget = rc.budget;
+    if (rc.effort) tc.thinkingLevel = rc.effort;
+    else if (rc.budget !== undefined && rc.budget > 0) tc.thinkingBudget = rc.budget;
     cfg.thinkingConfig = tc;
   }
 
@@ -285,7 +301,7 @@ function buildGenerationConfig(req: Request): WireGenerationCfg | undefined {
     cfg.maxOutputTokens === undefined &&
     !cfg.stopSequences &&
     !cfg.responseMimeType &&
-    cfg.responseSchema === undefined &&
+    cfg.responseJsonSchema === undefined &&
     !cfg.thinkingConfig
   ) {
     return undefined;
@@ -368,7 +384,7 @@ export function buildRequest(req: Request): GenerateRequest {
     const decls: WireFuncDecl[] = req.tools.map((t) => ({
       name: t.name,
       ...(t.description ? { description: t.description } : {}),
-      ...(t.schema !== undefined ? { parameters: t.schema } : {}),
+      ...(t.schema !== undefined ? { parametersJsonSchema: t.schema } : {}),
     }));
     out.tools = [{ functionDeclarations: decls }];
   }
@@ -392,20 +408,35 @@ function messageTextOf(m: Message): string {
 
 /**
  * Map a Gemini {@link WireUsage} block onto galdor's {@link Usage}, treating
- * missing counts as zero. Thinking tokens are folded into outputTokens, and
- * cached-content tokens are reported as cache reads.
+ * missing counts as zero. Thinking tokens are folded into outputTokens and also
+ * reported as reasoningTokens, and cached-content tokens are reported as cache
+ * reads.
  *
  * @param u - The usage block, possibly undefined.
  * @returns A fully populated {@link Usage} record.
  */
 export function usageFromWire(u: WireUsage | undefined): Usage {
   const w = u ?? {};
+  const thoughts = w.thoughtsTokenCount ?? 0;
   return {
     inputTokens: w.promptTokenCount ?? 0,
-    outputTokens: (w.candidatesTokenCount ?? 0) + (w.thoughtsTokenCount ?? 0),
+    outputTokens: (w.candidatesTokenCount ?? 0) + thoughts,
     cacheCreationTokens: 0,
     cacheReadTokens: w.cachedContentTokenCount ?? 0,
+    ...(thoughts > 0 ? { reasoningTokens: thoughts } : {}),
   };
+}
+
+/**
+ * Report a turn that ends in function calls as "tool_use": Gemini finishes
+ * such a turn with STOP, the same reason as a final answer.
+ *
+ * @param r - The stop reason normalized from the wire finishReason.
+ * @param calledTools - Whether the turn produced at least one function call.
+ * @returns "tool_use" for a tool-calling turn that ended normally, else `r`.
+ */
+export function toolAwareStop(r: StopReason, calledTools: boolean): StopReason {
+  return calledTools && r === "end_turn" ? "tool_use" : r;
 }
 
 /**
@@ -479,9 +510,10 @@ export function responseFromWire(r: GenerateResponse, raw?: Uint8Array): Respons
   if (toolCalls.length > 0) message.toolCalls = toolCalls;
   return {
     message,
-    stopReason,
+    stopReason: toolAwareStop(stopReason, toolCalls.length > 0),
     usage: usageFromWire(r.usageMetadata),
     model: r.modelVersion ?? "",
+    ...(r.responseId ? { id: r.responseId } : {}),
     ...(raw !== undefined ? { providerRaw: raw } : {}),
   };
 }

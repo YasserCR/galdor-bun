@@ -27,8 +27,10 @@
  *  - `stream` replays as well as `generate`, synthesizing a MessageStart /
  *    ContentDelta / ToolCallDelta / MessageStop sequence from the recorded
  *    response.
- *  - {@link loadFromStore} takes an already-opened {@link Store}. It is
- *    best-effort and coupled to the observability attribute layout (`gen_ai.*`);
+ *  - {@link loadFromStore} takes an already-opened {@link Store} and reads the
+ *    content attributes the observability package records
+ *    (`gen_ai.input.messages`, `gen_ai.output.messages`,
+ *    `gen_ai.tool.definitions`), as well as the ones earlier versions recorded;
  *    the file fixture path is the canonical, fully-supported route.
  *
  * @example
@@ -41,7 +43,25 @@
 
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
-
+import {
+  AttrGaldorStopReason,
+  AttrGaldorToolChoice,
+  AttrGenAIInputMessages,
+  AttrGenAIOutputMessages,
+  AttrGenAIRequestModel,
+  AttrGenAIResponseFinish,
+  AttrGenAIResponseID,
+  AttrGenAIResponseModel,
+  AttrGenAIToolDefinitions,
+  AttrGenAIUsageCacheReadInputTokens,
+  AttrGenAIUsageCacheWriteInputTokens,
+  AttrGenAIUsageInputTokens,
+  AttrGenAIUsageOutputTokens,
+  AttrGenAIUsageReasoningOutputTokens,
+  OperationChat,
+  operationOf,
+} from "../observability/attrs.ts";
+import { decodeInputMessages, decodeOutputMessages, decodeToolDefinitions } from "../observability/semconv.ts";
 import {
   type Capabilities,
   type Event,
@@ -60,6 +80,7 @@ import {
   type StopReason,
   type ToolCall,
   type ToolDef,
+  type Usage,
 } from "../schema/index.ts";
 import type { Store } from "../store/index.ts";
 
@@ -242,10 +263,15 @@ function encodeStable(v: unknown): string {
 // Normalizers drop absent/empty optional fields so an unset field and an
 // empty/zero one hash identically, regardless of how the value was built.
 
+/**
+ * Normalizes a message for the fingerprint. Reasoning (thinking and redacted
+ * thinking parts) is left out: it is the model's own output sent back, and a
+ * trace recorded without reasoning capture does not have it.
+ */
 function normMessage(m: Message): Record<string, unknown> {
   const o: Record<string, unknown> = {
     role: m.role,
-    content: (m.content ?? []).map(normPart),
+    content: (m.content ?? []).filter((p) => p.type !== ContentType.Thinking && p.type !== ContentType.RedactedThinking).map(normPart),
   };
   if (m.name) o.name = m.name;
   if (m.toolCalls && m.toolCalls.length > 0) o.toolCalls = m.toolCalls.map(normToolCall);
@@ -412,7 +438,8 @@ export class ReplayProvider implements Provider {
     const resp = await this.generate(req, ctx);
     const model = resp.model || req.model;
 
-    yield { type: EventType.MessageStart, model, usage: resp.usage };
+    const responseId = resp.id ? { responseId: resp.id } : {};
+    yield { type: EventType.MessageStart, model, usage: resp.usage, ...responseId };
 
     for (const part of resp.message.content) {
       if (part.type === ContentType.Text && part.text) {
@@ -436,6 +463,7 @@ export class ReplayProvider implements Provider {
       usage: resp.usage,
       model: resp.model,
       message: resp.message,
+      ...responseId,
     };
   }
 
@@ -515,37 +543,30 @@ export interface LoadFromStoreOptions {
   signal?: AbortSignal;
 }
 
-// OpenTelemetry / observability attribute keys read off captured provider spans.
-const ATTR = {
+// Attributes written by earlier galdor versions, read so their runs stay replayable.
+const LEGACY = {
   prompt: "gen_ai.prompt",
   completion: "gen_ai.completion",
-  requestModel: "gen_ai.request.model",
-  responseModel: "gen_ai.response.model",
-  responseFinish: "gen_ai.response.finish_reasons",
-  inputTokens: "gen_ai.usage.input_tokens",
-  outputTokens: "gen_ai.usage.output_tokens",
-  requestTools: "gen_ai.request.tools",
-  requestToolChoice: "gen_ai.request.tool_choice",
+  tools: "gen_ai.request.tools",
+  toolChoice: "gen_ai.request.tool_choice",
 } as const;
-
-const SPAN_PROVIDER_GENERATE = "galdor.provider.generate";
-const SPAN_PROVIDER_STREAM = "galdor.provider.stream";
 
 /**
  * Reconstruct a recording from captured trace spans for `runId`, in recorded
- * order (sorted by span start time). Includes both generate and stream provider
- * spans (both carry the same captured prompt/completion).
+ * order (sorted by span start time). Includes every model-call span,
+ * `generate` and `stream` alike, and reads runs recorded by earlier galdor
+ * versions as well as current ones.
  *
- * Best-effort and coupled to the observability attribute layout: the spans must
- * carry `gen_ai.prompt` / `gen_ai.completion` bodies (recorded with
- * capture-content enabled). Spans missing those are skipped as no-content; if
- * none remain a {@link NoContentError} is thrown.
+ * The spans must carry the captured content (`gen_ai.input.messages` /
+ * `gen_ai.output.messages`, recorded with capture-content enabled). Spans
+ * missing it are skipped as no-content; if none remain a {@link NoContentError}
+ * is thrown.
  *
  * @param store - An already-opened trace store to read spans from.
  * @param runId - The run whose provider spans should be reconstructed.
  * @param opts - Optional note text and abort signal.
  * @returns A {@link Recording} whose calls are ordered by span start time.
- * @throws Error if `runId` is empty or the run has no provider spans.
+ * @throws Error if `runId` is empty, the run has no model-call spans, or a span's captured content can't be decoded.
  * @throws NoContentError if no span carries replayable captured content.
  */
 export function loadFromStore(store: Store, runId: string, opts: LoadFromStoreOptions = {}): Recording {
@@ -558,10 +579,10 @@ export function loadFromStore(store: Store, runId: string, opts: LoadFromStoreOp
   }
 
   const providerSpans = spans
-    .filter((sp) => sp.name === SPAN_PROVIDER_GENERATE || sp.name === SPAN_PROVIDER_STREAM)
+    .filter((sp) => operationOf(sp.name, sp.attributes) === OperationChat)
     .sort((a, b) => (a.startTimeUnixNano < b.startTimeUnixNano ? -1 : a.startTimeUnixNano > b.startTimeUnixNano ? 1 : 0));
   if (providerSpans.length === 0) {
-    throw new Error(`replay: run ${JSON.stringify(runId)} has no provider.generate or provider.stream spans`);
+    throw new Error(`replay: run ${JSON.stringify(runId)} has no provider (chat) spans`);
   }
 
   const calls: RecordedCall[] = [];
@@ -587,45 +608,108 @@ interface SpanLike {
   attributes: Record<string, unknown>;
 }
 
+/** The captured request and response of a provider span. */
+interface SpanContent {
+  prompt: Message[];
+  completion: Message;
+  tools?: ToolDef[];
+  toolChoice?: ToolChoice;
+}
+
 /** Decode one provider span into a RecordedCall; null when it lacks captured content. */
 function callFromSpan(sp: SpanLike): RecordedCall | null {
-  const promptRaw = stringAttr(sp.attributes, ATTR.prompt);
-  const completionRaw = stringAttr(sp.attributes, ATTR.completion);
-  if (promptRaw === "" || completionRaw === "") return null;
+  const content = recordedContent(sp);
+  if (content === null) return null;
+  const a = sp.attributes;
 
-  const prompt = JSON.parse(promptRaw) as Message[];
-  const completion = JSON.parse(completionRaw) as Message;
+  const usage: Usage = {
+    inputTokens: intAttr(a, AttrGenAIUsageInputTokens),
+    outputTokens: intAttr(a, AttrGenAIUsageOutputTokens),
+    cacheCreationTokens: intAttr(a, AttrGenAIUsageCacheWriteInputTokens),
+    cacheReadTokens: intAttr(a, AttrGenAIUsageCacheReadInputTokens),
+  };
+  const reasoningTokens = intAttr(a, AttrGenAIUsageReasoningOutputTokens);
+  if (reasoningTokens > 0) usage.reasoningTokens = reasoningTokens;
 
   const response: Response = {
-    message: completion,
-    stopReason: stringAttr(sp.attributes, ATTR.responseFinish) as StopReason,
-    model: stringAttr(sp.attributes, ATTR.responseModel),
-    usage: {
-      inputTokens: intAttr(sp.attributes, ATTR.inputTokens),
-      outputTokens: intAttr(sp.attributes, ATTR.outputTokens),
-      cacheCreationTokens: 0,
-      cacheReadTokens: 0,
-    },
+    message: content.completion,
+    stopReason: recordedStopReason(a),
+    model: stringAttr(a, AttrGenAIResponseModel),
+    usage,
   };
+  const id = stringAttr(a, AttrGenAIResponseID);
+  if (id !== "") response.id = id;
 
   const call: RecordedCall = {
     spanId: sp.spanId,
-    model: stringAttr(sp.attributes, ATTR.requestModel),
-    prompt,
+    model: stringAttr(a, AttrGenAIRequestModel),
+    prompt: content.prompt,
     response,
   };
-
   // Tools + tool_choice are folded into the fingerprint, so a tool-using fixture
   // must carry them back or it can never match a live run.
-  const toolsRaw = stringAttr(sp.attributes, ATTR.requestTools);
-  if (toolsRaw !== "") {
-    call.tools = JSON.parse(toolsRaw) as ToolDef[];
-  }
-  const tc = stringAttr(sp.attributes, ATTR.requestToolChoice);
-  if (tc !== "") {
-    call.toolChoice = tc as ToolChoice;
-  }
+  if (content.tools !== undefined) call.tools = content.tools;
+  if (content.toolChoice !== undefined) call.toolChoice = content.toolChoice;
   return call;
+}
+
+/**
+ * Read the captured content of a provider span: the semantic conventions'
+ * attributes, or the galdor attributes runs recorded by earlier versions
+ * carry. Null when the span has none.
+ */
+function recordedContent(sp: SpanLike): SpanContent | null {
+  const a = sp.attributes;
+  const input = stringAttr(a, AttrGenAIInputMessages);
+  const output = stringAttr(a, AttrGenAIOutputMessages);
+  if (input === "" || output === "") return legacyContent(sp);
+
+  const prompt = decodeOrThrow(sp, "prompt", () => decodeInputMessages(input));
+  const outputs = decodeOrThrow(sp, "completion", () => decodeOutputMessages(output));
+  const completion = outputs[0];
+  if (completion === undefined) return null;
+  const c: SpanContent = { prompt, completion };
+  const toolsRaw = stringAttr(a, AttrGenAIToolDefinitions);
+  if (toolsRaw !== "") c.tools = decodeOrThrow(sp, "tools", () => decodeToolDefinitions(toolsRaw));
+  const tc = stringAttr(a, AttrGaldorToolChoice);
+  if (tc !== "") c.toolChoice = tc as ToolChoice;
+  return c;
+}
+
+/** Read the content attributes of runs recorded by earlier galdor versions. */
+function legacyContent(sp: SpanLike): SpanContent | null {
+  const a = sp.attributes;
+  const promptRaw = stringAttr(a, LEGACY.prompt);
+  const completionRaw = stringAttr(a, LEGACY.completion);
+  if (promptRaw === "" || completionRaw === "") return null;
+  const c: SpanContent = {
+    prompt: decodeOrThrow(sp, "prompt", () => JSON.parse(promptRaw) as Message[]),
+    completion: decodeOrThrow(sp, "completion", () => JSON.parse(completionRaw) as Message),
+  };
+  const toolsRaw = stringAttr(a, LEGACY.tools);
+  if (toolsRaw !== "") c.tools = decodeOrThrow(sp, "tools", () => JSON.parse(toolsRaw) as ToolDef[]);
+  const tc = stringAttr(a, LEGACY.toolChoice);
+  if (tc !== "") c.toolChoice = tc as ToolChoice;
+  return c;
+}
+
+function decodeOrThrow<T>(sp: SpanLike, what: string, fn: () => T): T {
+  try {
+    return fn();
+  } catch (err) {
+    throw new Error(`replay: decode ${what} for span ${sp.spanId}: ${(err as Error).message}`);
+  }
+}
+
+/**
+ * Read galdor's stop reason from a span. Runs recorded before
+ * `galdor.response.stop_reason` existed carry it as the string value of
+ * `gen_ai.response.finish_reasons`.
+ */
+function recordedStopReason(attrs: Record<string, unknown>): StopReason {
+  const v = stringAttr(attrs, AttrGaldorStopReason);
+  if (v !== "") return v as StopReason;
+  return stringAttr(attrs, AttrGenAIResponseFinish) as StopReason;
 }
 
 function stringAttr(attrs: Record<string, unknown>, key: string): string {

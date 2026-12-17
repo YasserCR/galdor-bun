@@ -12,6 +12,25 @@ describe("newProvider — native adapters", () => {
     expect(newProvider({ provider: " google ", apiKey: "k" }).name()).toBe("google"); // trimmed
   });
 
+  test("openai-responses is the openai adapter over the Responses API", async () => {
+    let path = "";
+    const s = Bun.serve({
+      port: 0,
+      fetch: (req) => {
+        path = new URL(req.url).pathname;
+        return Response.json({ id: "resp_1", model: "m", status: "completed", output: [] });
+      },
+    });
+    try {
+      const p = newProvider({ provider: "openai-responses", apiKey: "k", baseURL: `http://localhost:${s.port}` });
+      expect(p.name()).toBe("openai");
+      await p.generate({ model: "m", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] });
+      expect(path).toBe("/responses");
+    } finally {
+      s.stop(true);
+    }
+  });
+
   test("bedrock uses region from config or $AWS_REGION; errors without one", () => {
     expect(newProvider({ provider: "bedrock", region: "us-east-1" }).name()).toBe("bedrock");
     const prev = process.env.AWS_REGION;

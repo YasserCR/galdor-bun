@@ -3,7 +3,9 @@
  *
  * Construct any backend by name with {@link newProvider}, or from environment
  * variables with {@link fromEnv}, so provider selection is configuration rather
- * than code. Native adapters: `anthropic`, `openai`, `google`, `bedrock`. The
+ * than code. Native adapters: `anthropic`, `openai`, `google`, `bedrock`.
+ * `openai-responses` is the OpenAI adapter over the Responses API, for OpenAI
+ * models that need it to combine function tools with reasoning. The
  * OpenAI-compatible aliases (`groq`, `together`, `mistral`, `minimax`,
  * `deepseek`, `vllm`, `ollama`) resolve to the OpenAI adapter with a preset
  * `baseURL`.
@@ -20,7 +22,7 @@ import type { Provider } from "@galdor/core/provider";
 import { newAnthropic } from "@galdor/provider-anthropic";
 import { newBedrock } from "@galdor/provider-bedrock";
 import { newGoogle } from "@galdor/provider-google";
-import { newOpenAI } from "@galdor/provider-openai";
+import { API, newOpenAI } from "@galdor/provider-openai";
 
 /**
  * Base URLs for the OpenAI-compatible aliases. An explicit
@@ -47,8 +49,8 @@ export interface Config {
    */
   provider: string;
   /**
-   * API key for the chosen backend. Required for `anthropic`, `openai`, `google`
-   * and the hosted aliases. Ignored by `bedrock` (AWS credential chain) and by
+   * API key for the chosen backend. Required for `anthropic`, `openai`,
+   * `openai-responses`, `google` and the hosted aliases. Ignored by `bedrock` (AWS credential chain) and by
    * `vllm`/`ollama` when blank (a placeholder is substituted).
    */
   apiKey?: string;
@@ -81,6 +83,13 @@ export function newProvider(cfg: Config): Provider {
       return newAnthropic({ apiKey: cfg.apiKey ?? "", ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}), ...timeout });
     case "openai":
       return newOpenAI({ apiKey: cfg.apiKey ?? "", ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}), ...timeout });
+    case "openai-responses":
+      return newOpenAI({
+        apiKey: cfg.apiKey ?? "",
+        ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}),
+        ...timeout,
+        api: API.Responses,
+      });
     case "google":
       return newGoogle({ apiKey: cfg.apiKey ?? "", ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}), ...timeout });
     case "bedrock": {

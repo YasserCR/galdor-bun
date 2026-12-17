@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { collectStream, RateLimitError } from "@galdor/core/provider";
+import { AuthError, collectStream, type ErrorKind, RateLimitError } from "@galdor/core/provider";
 import { messageText } from "@galdor/core/schema";
+import { kindForType } from "./errors.ts";
 import { newOpenAI } from "./index.ts";
 
 let server: { stop(): void; url: string } | undefined;
@@ -180,5 +181,93 @@ describe("OpenAIProvider.stream", () => {
     expect(resp.usage.inputTokens).toBe(7);
     expect(resp.usage.outputTokens).toBe(4);
     expect(resp.model).toBe("gpt-4o-mini");
+  });
+});
+
+describe("auth errors", () => {
+  // OpenAI reports a bad API key as a 401 whose body carries the generic
+  // "invalid_request_error" type; the status and the code must still win.
+  test("a 401 with a generic invalid_request_error type stays an auth error", async () => {
+    const bodies = [
+      {
+        error: {
+          message: "Incorrect API key provided: sk-inval****0000.",
+          type: "invalid_request_error",
+          param: null,
+          code: "invalid_api_key",
+        },
+      },
+      { error: { message: "Incorrect API key provided.", type: "invalid_request_error", param: null, code: null } },
+    ];
+    for (const body of bodies) {
+      const url = serve(() => Response.json(body, { status: 401 }));
+      const p = newOpenAI({ apiKey: "sk-test", baseURL: url });
+      const err = await p
+        .generate({ model: "gpt-4.1-mini", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AuthError);
+      server?.stop();
+      server = undefined;
+    }
+  });
+
+  test("kindForType checks the code before the type", () => {
+    const cases: [string | undefined, string | undefined, ErrorKind | undefined][] = [
+      ["invalid_request_error", undefined, "invalid_request"],
+      ["invalid_request_error", "context_length_exceeded", "context_window"],
+      ["authentication_error", undefined, "auth"],
+      ["permission_error", undefined, "auth"],
+      ["rate_limit_error", undefined, "rate_limited"],
+      ["server_error", undefined, "server"],
+      [undefined, "context_length_exceeded", "context_window"],
+      [undefined, "rate_limit_exceeded", "rate_limited"],
+      [undefined, "invalid_api_key", "auth"],
+      ["invalid_request_error", "invalid_api_key", "auth"],
+      ["unknown", "unknown", undefined],
+    ];
+    for (const [t, code, want] of cases) expect(kindForType(t, code)).toBe(want);
+  });
+});
+
+describe("reasoning tokens and response ID", () => {
+  test("generate fills both", async () => {
+    const url = serve(() =>
+      Response.json({
+        id: "chatcmpl-9",
+        model: "m",
+        choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 4, completion_tokens: 9, completion_tokens_details: { reasoning_tokens: 6 } },
+      }),
+    );
+    const resp = await newOpenAI({ apiKey: "sk-test", baseURL: url }).generate({
+      model: "m",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    });
+    expect(resp.id).toBe("chatcmpl-9");
+    expect(resp.usage.reasoningTokens).toBe(6);
+  });
+
+  test("stream fills both", async () => {
+    const chunk = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`;
+    const sse = [
+      chunk({ id: "chatcmpl-7", model: "m", choices: [{ index: 0, delta: { content: "ok" } }] }),
+      chunk({ id: "chatcmpl-7", model: "m", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+      chunk({
+        id: "chatcmpl-7",
+        model: "m",
+        choices: [],
+        usage: { prompt_tokens: 3, completion_tokens: 5, completion_tokens_details: { reasoning_tokens: 2 } },
+      }),
+      "data: [DONE]\n\n",
+    ].join("");
+    const url = serve(() => new Response(sse, { headers: { "content-type": "text/event-stream" } }));
+    const resp = await collectStream(
+      newOpenAI({ apiKey: "sk-test", baseURL: url }).stream({
+        model: "m",
+        messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      }),
+    );
+    expect(resp.id).toBe("chatcmpl-7");
+    expect(resp.usage.reasoningTokens).toBe(2);
   });
 });

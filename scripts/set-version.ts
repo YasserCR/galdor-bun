@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 /**
  * Set the version on every workspace package at once.
@@ -28,10 +28,21 @@ for (const dir of readdirSync(join(root, "packages"))) {
   console.log(`${pkg.name} → ${version}`);
 }
 
+// The CLI reports its version from a constant compiled into the binary.
+const cliMain = join(root, "packages", "cli", "src", "main.ts");
+const cliSrc = readFileSync(cliMain, "utf8");
+const versioned = cliSrc.replace(/^const VERSION = "[^"]*";$/m, `const VERSION = "${version}";`);
+if (versioned === cliSrc && !cliSrc.includes(`const VERSION = "${version}";`)) {
+  console.error("set-version: VERSION constant not found in packages/cli/src/main.ts");
+  process.exit(1);
+}
+writeFileSync(cliMain, versioned);
+console.log(`galdor CLI → ${version}`);
+
 // `bun pm pack` rewrites each `workspace:*` to the depended-upon package's
-// version as recorded in the lockfile. A plain `bun install` won't refresh that
-// after only a version change, so regenerate the lockfile to keep the packed
-// inter-dependencies in sync with the new version.
-rmSync(join(root, "bun.lock"), { force: true });
+// version as recorded in the lockfile, so refresh the lockfile's workspace
+// entries. The lockfile is updated in place, not regenerated: a regenerated
+// lockfile takes the running Bun's newest format, which older Bun releases CI
+// still tests cannot read.
 await $`bun install`.cwd(root).quiet();
-console.log("\nlockfile regenerated — ready to `bun run pack`");
+console.log("\nlockfile updated — ready to `bun run pack`");

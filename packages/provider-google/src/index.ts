@@ -10,7 +10,7 @@
  * @example
  * const provider = newGoogle({ apiKey: process.env.GEMINI_API_KEY! });
  * const res = await provider.generate({
- *   model: "gemini-2.5-flash",
+ *   model: "gemini-3.8-flash",
  *   messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
  * });
  */
@@ -56,7 +56,7 @@ export interface Config {
  * Build the URL path for an operation on a model. The model id is percent-encoded
  * so an unusual value cannot inject extra path segments.
  *
- * @param model - The model identifier (e.g. "gemini-2.5-flash").
+ * @param model - The model identifier (e.g. "gemini-3.8-flash").
  * @param op - The operation, such as "generateContent" or "streamGenerateContent".
  * @returns A path like {@code /models/<model>:<op>}.
  */

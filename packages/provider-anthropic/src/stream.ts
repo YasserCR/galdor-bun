@@ -13,7 +13,7 @@
  */
 
 import { type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
-import { ContentType, type Message, Role, type StopReason, type Usage } from "@galdor/core/schema";
+import { type ContentPart, ContentType, type Message, Role, type StopReason, type Usage } from "@galdor/core/schema";
 import type { MessageRequest } from "./convert.ts";
 import { classifyStreamError, normalizeHTTPError } from "./errors.ts";
 
@@ -36,10 +36,10 @@ interface WireUsage {
 interface SSEEvent {
   type: string;
   // message_start
-  message?: { model?: string; usage?: WireUsage };
+  message?: { id?: string; model?: string; usage?: WireUsage };
   // content_block_start
   index?: number;
-  content_block?: { type?: string; id?: string; name?: string };
+  content_block?: { type?: string; id?: string; name?: string; thinking?: string; signature?: string; data?: string };
   // content_block_delta
   delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string; thinking?: string; signature?: string };
   // message_delta
@@ -64,27 +64,38 @@ function foldCacheUsage(usage: Usage, wire: WireUsage | undefined): void {
 }
 
 /**
- * Mutable accumulator for extended-thinking deltas. Thinking and signature
+ * One streamed thinking or redacted_thinking block. Thinking and signature
  * fragments are gathered here across the stream rather than forwarded as live
- * events, then attached to the terminal MessageStop as a single thinking part.
+ * events; `data` is a redacted block's opaque payload.
  */
-interface Reasoning {
+interface ThinkingBlock {
+  kind: "thinking" | "redacted_thinking";
   thinking: string;
   signature: string;
+  data: string;
 }
 
 /**
- * Build the terminal assistant {@link Message} carrying any accumulated
- * reasoning, or `undefined` when none was streamed. The assistant text rides the
- * content deltas, so this message holds only the thinking part; downstream
- * `collectStream` harvests the thinking block from here.
+ * Build the terminal assistant {@link Message} carrying the turn's thinking
+ * blocks, or `undefined` when none was streamed. The assistant text rides the
+ * content deltas, so this message holds only thinking parts; downstream
+ * `collectStream` harvests them from here. Each block stays a separate part
+ * with its own signature, in wire order: the API verifies every signature when
+ * the turn is sent back, so blocks can't be merged. A signed block is kept even
+ * when its text is empty, which is what models that omit the thinking text by
+ * default stream.
  */
-function reasoningMessage(r: Reasoning): Message | undefined {
-  if (r.thinking === "" && r.signature === "") return undefined;
-  return {
-    role: Role.Assistant,
-    content: [{ type: ContentType.Thinking, text: r.thinking, signature: r.signature }],
-  };
+function reasoningMessage(blocks: Map<number, ThinkingBlock>): Message | undefined {
+  const content: ContentPart[] = [];
+  for (const i of [...blocks.keys()].sort((a, b) => a - b)) {
+    const b = blocks.get(i)!;
+    if (b.kind === "redacted_thinking" && b.data !== "") {
+      content.push({ type: ContentType.RedactedThinking, signature: b.data });
+    } else if (b.kind === "thinking" && (b.thinking !== "" || b.signature !== "")) {
+      content.push({ type: ContentType.Thinking, text: b.thinking, signature: b.signature });
+    }
+  }
+  return content.length > 0 ? { role: Role.Assistant, content } : undefined;
 }
 
 /**
@@ -147,7 +158,8 @@ export async function* streamMessages(
   // events (which carry only the index) can be attributed to the right call.
   const toolIndex = new Map<number, string>();
   const usage = emptyUsage();
-  const reasoning: Reasoning = { thinking: "", signature: "" };
+  // Thinking blocks by content-block index, kept off the live stream.
+  const reasoning = new Map<number, ThinkingBlock>();
   let model = "";
   // Empty until a message_delta reports one; passed through as-is (a stream
   // that ends without a stop_reason emits an empty reason).
@@ -279,7 +291,7 @@ function parseDataLine(rawEvent: string): SSEEvent | undefined {
 
 /**
  * Convert one decoded SSE event into galdor provider events, mutating the shared
- * accumulator state (tool-index map, usage, and reasoning) and reporting the
+ * accumulator state (tool-index map, usage, and thinking blocks) and reporting the
  * model and stop reason through the supplied setters. Block-stop, message-stop
  * and ping events produce nothing mid-stream. Thinking and signature deltas are
  * accumulated silently rather than forwarded. An `error` frame throws.
@@ -288,7 +300,7 @@ function parseDataLine(rawEvent: string): SSEEvent | undefined {
  */
 function* handleEvent(
   ev: SSEEvent,
-  state: { toolIndex: Map<number, string>; usage: Usage; reasoning: Reasoning },
+  state: { toolIndex: Map<number, string>; usage: Usage; reasoning: Map<number, ThinkingBlock> },
   setModel: (m: string) => void,
   setStop: (sr: StopReason) => void,
 ): Generator<Event> {
@@ -298,15 +310,25 @@ function* handleEvent(
       if (model) setModel(model);
       if (ev.message?.usage?.input_tokens) state.usage.inputTokens = ev.message.usage.input_tokens;
       foldCacheUsage(state.usage, ev.message?.usage);
-      yield { type: EventType.MessageStart, model, usage: { ...state.usage } };
+      const responseId = ev.message?.id;
+      yield { type: EventType.MessageStart, model, ...(responseId ? { responseId } : {}), usage: { ...state.usage } };
       break;
     }
     case "content_block_start": {
       const cb = ev.content_block;
+      // A block start replaces whatever was tracked at its index.
+      state.reasoning.delete(ev.index ?? 0);
       if (cb?.type === "tool_use" && typeof ev.index === "number") {
         const id = cb.id ?? "";
         state.toolIndex.set(ev.index, id);
         yield { type: EventType.ToolCallDelta, toolCallDelta: { id, name: cb.name ?? "", argumentsDelta: "" } };
+      } else if (cb?.type === "thinking" || cb?.type === "redacted_thinking") {
+        state.reasoning.set(ev.index ?? 0, {
+          kind: cb.type,
+          thinking: cb.thinking ?? "",
+          signature: cb.signature ?? "",
+          data: cb.data ?? "",
+        });
       }
       break;
     }
@@ -318,11 +340,13 @@ function* handleEvent(
         const id = state.toolIndex.get(ev.index) ?? "";
         yield { type: EventType.ToolCallDelta, toolCallDelta: { id, name: "", argumentsDelta: d.partial_json ?? "" } };
       } else if (d?.type === "thinking_delta" && d.thinking) {
-        // Extended-thinking text; gather it for the terminal message, not live.
-        state.reasoning.thinking += d.thinking;
+        // Thinking text; gather it on its block for the terminal message, not live.
+        const b = state.reasoning.get(ev.index ?? 0);
+        if (b) b.thinking += d.thinking;
       } else if (d?.type === "signature_delta" && d.signature) {
         // The provider-issued signature for the thinking block, gathered silently.
-        state.reasoning.signature += d.signature;
+        const b = state.reasoning.get(ev.index ?? 0);
+        if (b) b.signature += d.signature;
       }
       break;
     }

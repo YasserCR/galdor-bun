@@ -14,6 +14,10 @@ import { newProvider, fromEnv } from "@galdor/providerset";
 // By name — native adapters: anthropic, openai, google, bedrock
 const claude = newProvider({ provider: "anthropic", apiKey: process.env.ANTHROPIC_API_KEY! });
 
+// OpenAI over the Responses API, for OpenAI models that need it to combine
+// function tools with reasoning
+const gpt = newProvider({ provider: "openai-responses", apiKey: process.env.OPENAI_API_KEY! });
+
 // OpenAI-compatible aliases resolve to the OpenAI adapter with a preset baseURL:
 //   groq · together · mistral · minimax · deepseek · vllm · ollama
 const groq = newProvider({ provider: "groq", apiKey: process.env.GROQ_API_KEY! });

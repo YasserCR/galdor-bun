@@ -48,7 +48,7 @@ const question =
   argv.filter((a, i) => !a.startsWith("--") && !argv[i - 1]?.startsWith("--")).join(" ") || "how is recurring revenue measured";
 
 // 1. Load + chunk the bundle concept-first.
-const bundle = join(import.meta.dir, "okf-bundle");
+const bundle = join(import.meta.dirname, "okf-bundle");
 const { documents, warnings } = load(bundle);
 for (const w of warnings) console.warn(`warning: ${w}`);
 const chunks = chunkConcepts(documents);

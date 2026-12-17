@@ -49,8 +49,13 @@ export interface ResponseFormat {
   name?: string;
 }
 
-/** Relative amount of reasoning effort to request from a reasoning-capable model. */
-export type ReasoningEffort = "low" | "medium" | "high";
+/**
+ * Relative amount of reasoning effort to request from a reasoning-capable
+ * model. `"xhigh"` and `"max"` are accepted by recent Claude and OpenAI
+ * reasoning models; not every model accepts every level, and the provider
+ * rejects one it doesn't.
+ */
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 /** Controls a model's internal reasoning / thinking behavior for a request. */
 export interface ReasoningConfig {
@@ -100,6 +105,12 @@ export interface Response {
   usage: Usage;
   /** Identifier of the model that actually served the request. */
   model: string;
+  /**
+   * The provider's identifier for this response, when it sends one
+   * (Anthropic's message ID, OpenAI's completion or response ID, Gemini's
+   * `responseId`).
+   */
+  id?: string;
   /** Raw provider payload, for debugging / replay fidelity. */
   providerRaw?: Uint8Array;
 }
@@ -176,6 +187,11 @@ export interface Event {
   message?: Message;
   /** Set on MessageStart. */
   model?: string;
+  /**
+   * The provider's identifier for the response, set on MessageStart or
+   * MessageStop by adapters whose provider sends one.
+   */
+  responseId?: string;
 }
 
 // ── The interface ────────────────────────────────────────────────────────────
@@ -212,7 +228,7 @@ const emptyUsage = (): Usage => ({
 });
 
 const isEmptyUsage = (u: Usage): boolean =>
-  u.inputTokens === 0 && u.outputTokens === 0 && u.cacheCreationTokens === 0 && u.cacheReadTokens === 0;
+  u.inputTokens === 0 && u.outputTokens === 0 && u.cacheCreationTokens === 0 && u.cacheReadTokens === 0 && !u.reasoningTokens;
 
 interface ToolBuilder {
   id: string;
@@ -245,12 +261,14 @@ export async function collectStream(stream: AsyncIterable<Event>): Promise<Respo
   let stopReason: StopReason = "end_turn";
   let usage = emptyUsage();
   let model = "";
+  let id = "";
   const thinking: Message["content"] = [];
 
   for await (const ev of stream) {
     switch (ev.type) {
       case EventType.MessageStart:
         if (ev.model) model = ev.model;
+        if (ev.responseId) id = ev.responseId;
         if (ev.usage && !isEmptyUsage(ev.usage)) usage = ev.usage;
         break;
       case EventType.ContentDelta:
@@ -274,9 +292,10 @@ export async function collectStream(stream: AsyncIterable<Event>): Promise<Respo
         if (ev.stopReason) stopReason = ev.stopReason;
         if (ev.usage && !isEmptyUsage(ev.usage)) usage = ev.usage;
         if (ev.model) model = ev.model;
+        if (ev.responseId) id = ev.responseId;
         if (ev.message) {
           for (const part of ev.message.content) {
-            if (part.type === ContentType.Thinking) thinking.push(part);
+            if (part.type === ContentType.Thinking || part.type === ContentType.RedactedThinking) thinking.push(part);
           }
         }
         break;
@@ -296,7 +315,9 @@ export async function collectStream(stream: AsyncIterable<Event>): Promise<Respo
   const message: Message = { role: Role.Assistant, content };
   if (toolCalls.length > 0) message.toolCalls = toolCalls;
 
-  return { message, stopReason, usage, model };
+  const res: Response = { message, stopReason, usage, model };
+  if (id !== "") res.id = id;
+  return res;
 }
 
 // ── Opt-in helpers ─────────────────────────────────────────────────────────────

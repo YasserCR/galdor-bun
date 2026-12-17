@@ -55,14 +55,16 @@ const final = await app.resume({ checkpointer, runId });
 Approval with an edit — the reviewer rewrote the draft:
 
 ```ts
+const saved = await checkpointer.load(runId);
+if (!saved) throw new Error(`no checkpoint for ${runId}`);
 const final = await app.resume({
   checkpointer,
   runId,
-  overrideState: (s: S) => ({ ...s, draft: reviewerText }),
+  overrideState: { ...saved.state, draft: reviewerText },
 });
 ```
 
-`overrideState` receives the checkpointed state and returns the state the run continues with. It's the only place a human's decision enters, which makes it the only place to audit.
+`overrideState` is the state the run continues with, in place of the checkpointed one: load the checkpoint, change what the reviewer changed, and pass the result. It's the only place a human's decision enters, which makes it the only place to audit.
 
 Rejection needs no framework support: don't resume. The checkpoint expires with whatever retention your checkpointer implements.
 
@@ -113,9 +115,39 @@ const app = new Graph<S>()
 
 Small refunds run straight through. Large ones pause at `approve`, which exists purely to be a place to stop.
 
-## Approving an agent's tool call
+## Approving an agent's tool calls
 
-Agents are graphs, so the same mechanism applies — but their nodes are internal. Rather than gating inside the agent, put the risky action behind a graph you control: let the agent decide *what* to do and return it as structured state, then gate the node that carries it out.
+A ReAct agent has the gate built in. Set `needsApproval` to pick the tool calls a person must approve. Without `approve`, the run pauses before running them and throws `InterruptedError`. Record a decision for each waiting call in `state.approvals`, keyed by call ID, then resume:
+
+```ts
+import { newReAct, pendingToolCalls, seedState, type State } from "@galdor/core/agent";
+import { InterruptedError, MemoryCheckpointer } from "@galdor/core/graph";
+
+const react = newReAct({
+  provider,
+  model,
+  tools,
+  needsApproval: (call) => call.name === "wire_transfer",
+});
+const checkpointer = new MemoryCheckpointer<State>();
+const runId = crypto.randomUUID();
+
+try {
+  await react.invoke(seedState(request), { checkpointer, runId });
+} catch (err) {
+  if (!(err instanceof InterruptedError)) throw err;
+  const st = (await checkpointer.load(runId))!.state;
+  const approvals: State["approvals"] = {};
+  for (const call of pendingToolCalls(st)) {
+    approvals[call.id] = { approved: await reviewer.approves(call), reason: "over the daily limit" };
+  }
+  const final = await react.resume({ checkpointer, runId, overrideState: { ...st, approvals } });
+}
+```
+
+Resuming without a decision for every waiting call fails with `ApprovalPendingError` (on the `cause` of the `NodeError` the run throws) instead of running them. A denied call does not run; the model receives a tool result that says it was denied, with the reason. Without a checkpointer, invoke again with the state carried on the `InterruptedError` plus the decisions: the waiting calls run without another model call. When a person can answer on the spot, set `approve` instead and the loop asks it while the run waits. See [Agent](../concepts/agent.md#approve-tool-calls-before-they-run).
+
+For actions that are not a single tool call, put the risky action behind a graph you control: let the agent decide *what* to do and return it as structured state, then gate the node that carries it out.
 
 ```ts
 const app = new Graph<S>()

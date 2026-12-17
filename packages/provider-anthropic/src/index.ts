@@ -23,6 +23,7 @@ import {
 } from "@galdor/core/provider";
 import { buildRequest, extractStructuredOutput, type MessageResponse, responseFromWire } from "./convert.ts";
 import { normalizeHTTPError } from "./errors.ts";
+import { forcedToolChoiceUnsupported } from "./models.ts";
 import { streamMessages } from "./stream.ts";
 
 const PROVIDER_NAME = "anthropic";
@@ -145,7 +146,12 @@ export class AnthropicProvider implements Provider {
       );
     }
     let out = responseFromWire(body, rawBytes);
-    if (req.responseFormat?.type === "json_schema") out = extractStructuredOutput(out, req.responseFormat.name);
+    // On models that take a forced tool, a json_schema request was sent as one:
+    // surface its input as the message text. Other models answer the native
+    // format with text, and their tool calls are the caller's own.
+    if (req.responseFormat?.type === "json_schema" && !forcedToolChoiceUnsupported(req.model)) {
+      out = extractStructuredOutput(out, req.responseFormat.name);
+    }
     return out;
   }
 

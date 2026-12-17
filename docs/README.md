@@ -13,7 +13,7 @@ One page per idea. Each covers what it's for, the API you'll actually type, and 
 - [Provider](concepts/provider.md) — the model interface, streaming, cancellation, the error taxonomy, opt-in retry.
 - [Tool](concepts/tool.md) — Zod-defined tools, type inference, the registry, concurrent dispatch.
 - [Graph](concepts/graph.md) — nodes, routing, checkpoints, interrupt and resume, hooks, the error hierarchy.
-- [Agent](concepts/agent.md) — ReAct and plan-and-execute, iteration caps, running and streaming.
+- [Agent](concepts/agent.md) — ReAct and plan-and-execute, iteration caps, running and streaming; compaction, token budgets, tool approvals, client tools.
 
 **Data and output**
 
@@ -26,6 +26,8 @@ One page per idea. Each covers what it's for, the API you'll actually type, and 
 - [OKF](concepts/okf.md) — a git-versioned markdown knowledge backend: BM25 store, link graph, progressive-disclosure browsing, and agent tools.
 - [Embedder](concepts/embedder.md) — HTTP client for self-hosted embedding servers.
 - [Spellbook](concepts/spellbook.md) — versioned prompt templates.
+- [Compact](concepts/compact.md) — keep long conversations inside the context window with a window or a model-written summary.
+- [Skill](concepts/skill.md) — load Agent Skills (`SKILL.md`) and offer them to a model on demand.
 
 **Orchestration**
 
@@ -71,6 +73,6 @@ Or take the namespaces from the root, whichever reads better in your codebase:
 import { tool, agent } from "@galdor/core";
 ```
 
-Subpaths: `schema`, `provider`, `tool`, `graph`, `agent`, `guardrail`, `council`, `memory`, `embedder`, `store`, `observability`, `eval`, `replay`, `spellbook`, `testprovider`. Note the root namespace for `eval` is `evaluation`, since `eval` is a reserved word.
+Subpaths: `schema`, `provider`, `tool`, `graph`, `agent`, `compact`, `skill`, `guardrail`, `council`, `memory`, `embedder`, `store`, `observability`, `eval`, `replay`, `spellbook`, `testprovider`. Note the root namespace for `eval` is `evaluation`, since `eval` is a reserved word.
 
 Providers, memory backends and protocol adapters live in their own packages — see the [package reference](../packages/) — so you install only what you call.

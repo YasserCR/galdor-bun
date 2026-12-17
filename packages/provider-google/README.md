@@ -27,13 +27,24 @@ import { userMessage, messageText } from "@galdor/core/schema";
 const provider = newGoogle({ apiKey: process.env.GOOGLE_API_KEY! });
 
 const res = await provider.generate({
-  model: "gemini-2.5-flash",
+  model: "gemini-3.8-flash",
   messages: [userMessage("Explain MCP in one sentence.")],
 });
 console.log(messageText(res.message), res.usage);
 ```
 
 Pass `tools`, `toolChoice`, `responseFormat`, and `reasoning` on the request.
+
+- Tool and response schemas are sent as JSON Schema (`parametersJsonSchema`,
+  `responseJsonSchema`), so schemas with `additionalProperties`, such as the
+  ones derived from zod, are accepted.
+- `reasoning` turns on thought summaries (returned as thinking parts).
+  `reasoning.effort` is sent as `thinkingLevel` (`low`, `medium`, `high`,
+  `xhigh` on the models that accept it), the control for Gemini 3 and later;
+  without an effort, `reasoning.budget` is sent as `thinkingBudget`, the
+  Gemini 2.5 control. When both are set, `effort` wins. Thinking tokens count
+  against `maxTokens` and are reported in `usage.reasoningTokens`.
+- A turn that calls tools reports stop reason `tool_use`.
 This package also re-exports a Gemini embedder (`newEmbedder`) for the memory
 stack.
 

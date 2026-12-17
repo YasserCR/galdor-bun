@@ -1,6 +1,6 @@
 {
   "name": "@galdor/mcp",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "description": "Model Context Protocol (MCP) client and server for galdor-bun — JSON-RPC 2.0 over stdio, SSE and Streamable HTTP.",
   "author": {
@@ -34,6 +34,6 @@
     "@galdor/core": "workspace:*"
   },
   "devDependencies": {
-    "zod": "^4.0.0"
+    "zod": "^4.6.6"
   }
 }

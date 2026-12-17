@@ -314,6 +314,33 @@ export function asToolResultMessages(results: Result[]): Message[] {
   });
 }
 
+const CALL_ID_KEY = "galdor.tool.callId";
+
+/**
+ * Returns a context carrying the ID of the tool call being executed.
+ * {@link executeCalls} sets it for every call, so a tool, or a wrapper such as
+ * `instrumentTool`, can read it with {@link callIdFromContext}.
+ *
+ * @param ctx - The context to derive from; it is not modified.
+ * @param id - The model's call ID.
+ * @returns A child context carrying the call ID.
+ */
+export function withCallId(ctx: RunContext, id: string): RunContext {
+  const values = new Map(ctx.values ?? []);
+  values.set(CALL_ID_KEY, id);
+  return { ...ctx, values };
+}
+
+/**
+ * Reads the tool call ID set by {@link withCallId}.
+ *
+ * @returns The call ID, or an empty string if none is set.
+ */
+export function callIdFromContext(ctx: RunContext | undefined): string {
+  const v = ctx?.values?.get(CALL_ID_KEY);
+  return typeof v === "string" ? v : "";
+}
+
 /**
  * Dispatch each call to its tool concurrently, preserving input order.
  *
@@ -355,8 +382,9 @@ async function executeOne(registry: Registry, call: ToolCall, ctx?: RunContext):
     res.error = new UnknownToolError(call.name);
     return res;
   }
+  const callCtx = call.id !== "" ? withCallId(ctx ?? {}, call.id) : ctx;
   try {
-    res.output = await t.executeJSON(call.arguments, ctx);
+    res.output = await t.executeJSON(call.arguments, callCtx);
   } catch (err) {
     // InvalidInputError / UnknownToolError pass through as-is; any other thrown
     // value that isn't an Error is wrapped so callers always get an Error.

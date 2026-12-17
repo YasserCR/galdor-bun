@@ -5,7 +5,7 @@ up the project, the conventions we follow, and how to get a change merged.
 
 ## Prerequisites
 
-- [Bun](https://bun.sh) `>= 1.3.0` (this repo is pinned to `1.3.14` via `.bun-version`).
+- [Bun](https://bun.sh) `>= 1.3.0` (this repo is pinned to `1.4.5` via `.bun-version`; CI also runs `1.3.14` so the 1.3 line stays covered).
 - Node.js `>= 22.5` if you also want to exercise the Node code paths.
 
 ## Project layout

@@ -6,7 +6,8 @@
  * delta plus, on the terminal frame, a finishReason and usageMetadata. The SSE
  * stream carries no {@code [DONE]} sentinel — the connection simply closes after
  * the final frame — so the closing MessageStop event is synthesized from the
- * accumulated stop reason, usage and reasoning. A 2xx body that carries no SSE
+ * accumulated stop reason, usage and reasoning; a turn that streamed a function
+ * call closes with "tool_use", since Gemini ends it with STOP. A 2xx body that carries no SSE
  * frame at all (a plain JSON reply, an error envelope, an HTML page) fails with
  * the start of the body instead of reading as an empty answer. Consume with
  * {@code for await}, or fold the events into a single Response via
@@ -16,7 +17,7 @@
 import { APIError, type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
 import { type Message, Role, type StopReason, thinkingPart, type Usage } from "@galdor/core/schema";
 import type { GenerateRequest } from "./convert.ts";
-import { type GenerateResponse, normalizeFinishReason, synthToolID, usageFromWire } from "./convert.ts";
+import { type GenerateResponse, normalizeFinishReason, synthToolID, toolAwareStop, usageFromWire } from "./convert.ts";
 import { classifyStreamError, normalizeHTTPError } from "./errors.ts";
 
 /** A zeroed {@link Usage} record used as the running accumulator until the stream reports counts. */
@@ -79,6 +80,7 @@ export async function* streamGenerateContent(
   let model = "";
   let stopReason: StopReason = "" as StopReason;
   let started = false;
+  let calledTool = false; // a function call was streamed
   let reasoning = "";
 
   // Process one SSE block: parse its data payload, surface error/blocked
@@ -107,13 +109,14 @@ export async function* streamGenerateContent(
 
     if (!started) {
       started = true;
-      yield { type: EventType.MessageStart, model };
+      yield { type: EventType.MessageStart, model, ...(frame.responseId ? { responseId: frame.responseId } : {}) };
     }
 
     const c = (frame.candidates ?? [])[0];
     if (!c) return;
     for (const p of c.content?.parts ?? []) {
       if (p.functionCall) {
+        calledTool = true;
         const idx = toolIdx.get(p.functionCall.name) ?? 0;
         toolIdx.set(p.functionCall.name, idx + 1);
         const id = synthToolID(p.functionCall.name, idx);
@@ -169,7 +172,7 @@ export async function* streamGenerateContent(
   if (stray !== undefined) throw noStreamError(stray);
 
   // Synthesize the terminal MessageStop, carrying any accumulated reasoning.
-  const stop: Event = { type: EventType.MessageStop, stopReason, usage, model };
+  const stop: Event = { type: EventType.MessageStop, stopReason: toolAwareStop(stopReason, calledTool), usage, model };
   if (reasoning !== "") {
     const message: Message = { role: Role.Assistant, content: [thinkingPart(reasoning)] };
     stop.message = message;

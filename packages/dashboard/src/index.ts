@@ -28,55 +28,87 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import { END, type GraphSpec, START } from "@galdor/core/graph";
-import type { Message } from "@galdor/core/schema";
+import { decodeInputMessages, decodeOutputMessages, operationOf } from "@galdor/core/observability";
+import { ContentType, type Message, Role } from "@galdor/core/schema";
 import { type RunSummary, runDuration, runStatus, type Span, Store, spanDuration } from "@galdor/core/store";
 
 /** `true` when running on the Bun runtime; `false` under Node (or any other host). */
 const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
 
 /**
- * Attribute keys and span names recorded by the tracing layer. These mirror the
- * constants exported from `@galdor/core/observability`; they are kept local so
- * the viewer depends only on the span store, not on the tracing SDK.
+ * Attribute keys and span names recorded by the tracing layer, as exported from
+ * `@galdor/core/observability`. The `legacy*` keys are the ones earlier galdor
+ * versions recorded; the viewer reads them so older runs still render.
  */
 const A = {
   node: "galdor.node.name",
   label: "galdor.span.label",
-  provider: "galdor.provider.name",
+  provider: "gen_ai.provider.name",
   streaming: "galdor.provider.streaming",
   step: "galdor.step",
-  prompt: "gen_ai.prompt",
-  completion: "gen_ai.completion",
-  reasoning: "gen_ai.reasoning",
+  agent: "gen_ai.agent.name",
+  inputMessages: "gen_ai.input.messages",
+  outputMessages: "gen_ai.output.messages",
+  toolDefinitions: "gen_ai.tool.definitions",
   reqModel: "gen_ai.request.model",
   respModel: "gen_ai.response.model",
+  respId: "gen_ai.response.id",
   finish: "gen_ai.response.finish_reasons",
+  stopReason: "galdor.response.stop_reason",
+  firstChunk: "gen_ai.response.time_to_first_chunk",
   inTokens: "gen_ai.usage.input_tokens",
   outTokens: "gen_ai.usage.output_tokens",
+  cacheRead: "gen_ai.usage.cache_read.input_tokens",
+  cacheWrite: "gen_ai.usage.cache_write.input_tokens",
+  reasoningTokens: "gen_ai.usage.reasoning.output_tokens",
+  errorType: "error.type",
   toolName: "gen_ai.tool.name",
-  toolIn: "gen_ai.tool.input_size_bytes",
-  toolOut: "gen_ai.tool.output_size_bytes",
-  reqTools: "gen_ai.request.tools",
-  system: "gen_ai.system",
+  toolCallId: "gen_ai.tool.call.id",
+  toolArgs: "gen_ai.tool.call.arguments",
+  toolResult: "gen_ai.tool.call.result",
+  toolIn: "galdor.tool.input_size_bytes",
+  toolOut: "galdor.tool.output_size_bytes",
+  legacyProvider: "galdor.provider.name",
+  legacySystem: "gen_ai.system",
+  legacyPrompt: "gen_ai.prompt",
+  legacyCompletion: "gen_ai.completion",
+  legacyReasoning: "gen_ai.reasoning",
+  legacyTools: "gen_ai.request.tools",
+  legacyToolIn: "gen_ai.tool.input_size_bytes",
+  legacyToolOut: "gen_ai.tool.output_size_bytes",
 } as const;
 
 const SPAN = {
-  run: "galdor.graph.run",
   node: "galdor.graph.node",
-  generate: "galdor.provider.generate",
-  stream: "galdor.provider.stream",
-  tool: "galdor.tool.execute",
 } as const;
+
+/** Attributes the content panels render, kept out of the plain attribute table. */
+const CONTENT_KEYS = new Set<string>([
+  A.inputMessages,
+  A.outputMessages,
+  A.toolDefinitions,
+  A.toolArgs,
+  A.toolResult,
+  A.legacyPrompt,
+  A.legacyCompletion,
+  A.legacyReasoning,
+]);
 
 /** The four kinds of span the UI colour-codes, plus a catch-all. */
 type Kind = "run" | "node" | "model" | "tool" | "other";
 
-/** Map a span name to its display kind. */
-function kindOf(name: string): Kind {
-  if (name === SPAN.run) return "run";
-  if (name === SPAN.node) return "node";
-  if (name === SPAN.generate || name === SPAN.stream) return "model";
-  if (name === SPAN.tool) return "tool";
+/** Map a span to its display kind, for runs recorded in the current or the earlier form. */
+function kindOf(span: Pick<Span, "name" | "attributes">): Kind {
+  if (span.name === SPAN.node) return "node";
+  switch (operationOf(span.name, span.attributes)) {
+    case "chat":
+      return "model";
+    case "execute_tool":
+      return "tool";
+    case "invoke_workflow":
+    case "invoke_agent":
+      return "run";
+  }
   return "other";
 }
 
@@ -175,7 +207,7 @@ function parseLimit(raw: string | null, fallback: number): number {
   if (!raw || !/^-?\d+$/.test(raw.trim())) return fallback;
   const n = Number.parseInt(raw, 10);
   if (n <= 0) return fallback;
-  return n > 500 ? 500 : n;
+  return Math.min(n, 500);
 }
 
 /** Parse a duration string (`500ms`, `2s`, `1us`) to milliseconds, or `undefined`. */
@@ -201,7 +233,7 @@ function parseInterval(raw: string | null, fallbackMs: number): number {
       if (Number.isFinite(n) && n > 0) ms = n;
     }
   }
-  return ms < MIN_STREAM_INTERVAL_MS ? MIN_STREAM_INTERVAL_MS : ms;
+  return Math.max(ms, MIN_STREAM_INTERVAL_MS);
 }
 
 /** Parse the test-only `_max-iterations` bound; `0` (the default) means run until the client leaves. */
@@ -838,6 +870,41 @@ function attrStr(attrs: Record<string, unknown>, key: string): string | undefine
   return typeof v === "string" ? v : undefined;
 }
 
+/** The first non-empty string attribute among `keys`, or `undefined`. */
+function firstStr(attrs: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const k of keys) {
+    const v = attrStr(attrs, k);
+    if (v !== undefined && v !== "") return v;
+  }
+  return undefined;
+}
+
+/** The numeric attribute under the first of `keys` present, or `undefined`. */
+function firstNum(attrs: Record<string, unknown>, ...keys: string[]): number | undefined {
+  for (const k of keys) {
+    if (k in attrs) return attrNum(attrs, k);
+  }
+  return undefined;
+}
+
+/** The provider of a model call: `gen_ai.provider.name`, or the attributes earlier versions recorded. */
+function providerOf(attrs: Record<string, unknown>): string | undefined {
+  return firstStr(attrs, A.provider, A.legacyProvider, A.legacySystem);
+}
+
+/**
+ * galdor's stop reason for a model call: `galdor.response.stop_reason`, or the
+ * finish reasons, which earlier versions recorded as a single string.
+ */
+function finishOf(attrs: Record<string, unknown>): string | undefined {
+  const stop = attrStr(attrs, A.stopReason);
+  if (stop) return stop;
+  const f = attrs[A.finish];
+  if (typeof f === "string" && f !== "") return f;
+  if (Array.isArray(f) && f.length > 0) return f.map(String).join(", ");
+  return undefined;
+}
+
 /** Read a numeric attribute, coercing numeric strings, or `undefined`. */
 function attrNum(attrs: Record<string, unknown>, key: string): number | undefined {
   const v = attrs[key];
@@ -1257,7 +1324,7 @@ function timelineSVG(runId: string, ordered: Ordered[], t0: bigint, total: bigin
     let w = (Number(dur) * barW) / totalNum;
     if (w < 3) w = 3;
     if (x + w > labelW + barW) x = labelW + barW - w;
-    const kind = kindOf(span.name);
+    const kind = kindOf(span);
     const fill = span.statusCode === "error" ? "var(--err)" : KIND_FILL[kind];
     const lx = 10 + depth * 11;
     const label = esc(truncate(shortName(span.name), 30 - depth * 2));
@@ -1279,7 +1346,7 @@ function truncate(s: string, n: number): string {
 /** One row of the textual span tree, with a proportional latency bar. */
 function treeRow(runId: string, { span, depth }: Ordered, t0: bigint, total: bigint): string {
   const dur = spanDuration(span);
-  const kind = kindOf(span.name);
+  const kind = kindOf(span);
   const fill = span.statusCode === "error" ? "var(--err)" : KIND_FILL[kind];
   const totalNum = Number(total);
   const left = (Number(span.startTimeUnixNano - t0) * 100) / totalNum;
@@ -1300,7 +1367,7 @@ function spanExtras(a: Record<string, unknown>): string {
   };
   push("label", attrStr(a, A.label));
   push("node", attrStr(a, A.node));
-  push("provider", attrStr(a, A.provider) ?? attrStr(a, A.system));
+  push("provider", providerOf(a));
   push("model", attrStr(a, A.reqModel));
   push("tool", attrStr(a, A.toolName));
   const inT = attrNum(a, A.inTokens);
@@ -1607,7 +1674,7 @@ function spanDetailPage(store: Store, runId: string, spanId: string): string {
     );
   }
   const dur = spanDuration(span);
-  const kind = kindOf(span.name);
+  const kind = kindOf(span);
   const status = span.statusCode === "error" ? "error" : span.statusCode === "ok" ? "ok" : "unset";
 
   const head = `<div class="page-head">
@@ -1647,14 +1714,22 @@ function spanDetailPage(store: Store, runId: string, spanId: string): string {
 /** Provider/model/token summary for a provider span (empty for other spans). */
 function modelCallPanel(span: Span): string {
   const a = span.attributes;
-  const provider = attrStr(a, A.provider) ?? attrStr(a, A.system);
+  if (kindOf(span) !== "model") return "";
+  const provider = providerOf(a);
   const reqModel = attrStr(a, A.reqModel);
   const respModel = attrStr(a, A.respModel);
-  if (!provider && !reqModel && !respModel) return "";
   const inT = attrNum(a, A.inTokens);
   const outT = attrNum(a, A.outTokens);
-  const finish = attrStr(a, A.finish);
+  const finish = finishOf(a);
   const streaming = a[A.streaming];
+  const num = (k: string): string | undefined => {
+    const v = attrNum(a, k);
+    return v !== undefined ? String(v) : undefined;
+  };
+  const firstChunk = attrNum(a, A.firstChunk);
+  const agent = attrStr(a, A.agent);
+  const respId = attrStr(a, A.respId);
+  const errType = attrStr(a, A.errorType);
   const cell = (k: string, v: string | undefined): string =>
     v !== undefined && v !== "" ? `<div class="cell"><div class="k">${k}</div><div class="v">${v}</div></div>` : "";
   const total = inT !== undefined || outT !== undefined ? String((inT ?? 0) + (outT ?? 0)) : undefined;
@@ -1665,26 +1740,139 @@ function modelCallPanel(span: Span): string {
   ${cell("input tokens", inT !== undefined ? String(inT) : undefined)}
   ${cell("output tokens", outT !== undefined ? String(outT) : undefined)}
   ${cell("total tokens", total)}
+  ${cell("cache read tokens", num(A.cacheRead))}
+  ${cell("cache write tokens", num(A.cacheWrite))}
+  ${cell("reasoning tokens", num(A.reasoningTokens))}
   ${cell("finish reason", finish ? esc(finish) : undefined)}
   ${cell("streaming", typeof streaming === "boolean" ? String(streaming) : undefined)}
+  ${cell("first chunk", firstChunk !== undefined ? `${Math.round(firstChunk * 1000)}ms` : undefined)}
+  ${cell("response id", respId ? esc(respId) : undefined)}
+  ${cell("agent", agent ? esc(agent) : undefined)}
+  ${cell("error type", errType ? esc(errType) : undefined)}
 </div></div></div>`;
 }
 
-/** Parse `gen_ai.prompt` / `gen_ai.completion` into message arrays. */
-function parseMessages(raw: string | undefined): Message[] {
+/**
+ * The content a provider span recorded with content capture. A payload that
+ * fails to decode is kept verbatim in the matching raw field so the page can
+ * still show it.
+ */
+interface Captured {
+  prompt?: Message[];
+  completion?: Message;
+  promptRaw?: string;
+  completionRaw?: string;
+}
+
+function capturedAny(c: Captured): boolean {
+  return c.prompt !== undefined || c.completion !== undefined || c.promptRaw !== undefined || c.completionRaw !== undefined;
+}
+
+/**
+ * Read a span's captured content: the GenAI semantic conventions' attributes,
+ * or the attributes runs recorded by earlier galdor versions carry.
+ */
+function readCaptured(attrs: Record<string, unknown>): Captured {
+  const c: Captured = {};
+  const input = attrStr(attrs, A.inputMessages);
+  const legacyPrompt = attrStr(attrs, A.legacyPrompt);
+  if (input) {
+    try {
+      c.prompt = decodeInputMessages(input);
+    } catch {
+      c.promptRaw = input;
+    }
+  } else if (legacyPrompt) {
+    try {
+      const v = JSON.parse(legacyPrompt);
+      if (Array.isArray(v)) c.prompt = v as Message[];
+      else c.promptRaw = legacyPrompt;
+    } catch {
+      c.promptRaw = legacyPrompt;
+    }
+  }
+
+  const output = attrStr(attrs, A.outputMessages);
+  const legacyCompletion = attrStr(attrs, A.legacyCompletion);
+  if (output) {
+    try {
+      const msgs = decodeOutputMessages(output);
+      if (msgs[0] !== undefined) c.completion = msgs[0];
+      else c.completionRaw = output;
+    } catch {
+      c.completionRaw = output;
+    }
+  } else if (legacyCompletion) {
+    try {
+      const v = JSON.parse(legacyCompletion);
+      if (v && typeof v === "object" && !Array.isArray(v)) c.completion = v as Message;
+      else c.completionRaw = legacyCompletion;
+    } catch {
+      c.completionRaw = legacyCompletion;
+    }
+  }
+
+  // Older runs kept reasoning in an attribute of its own.
+  const reasoning = parseLegacyReasoning(attrStr(attrs, A.legacyReasoning));
+  if (reasoning.length > 0) {
+    const base: Message = c.completion ?? { role: Role.Assistant, content: [] };
+    c.completion = {
+      ...base,
+      content: [...reasoning.map((text) => ({ type: ContentType.Thinking, text })), ...(base.content ?? [])],
+    };
+  }
+  return c;
+}
+
+/**
+ * Parse the reasoning attribute earlier versions recorded: an array of strings,
+ * or of thinking parts (`{ type, text }`).
+ */
+function parseLegacyReasoning(raw: string | undefined): string[] {
   if (!raw) return [];
   try {
     const v = JSON.parse(raw);
-    return Array.isArray(v) ? (v as Message[]) : [v as Message];
+    const toText = (x: unknown): string =>
+      typeof x === "string"
+        ? x
+        : x && typeof x === "object" && "text" in x
+          ? String((x as { text?: unknown }).text ?? "")
+          : JSON.stringify(x);
+    return (Array.isArray(v) ? v.map(toText) : [toText(v)]).filter((t) => t !== "");
   } catch {
-    return [];
+    return [raw];
   }
+}
+
+/** The prompt and completion columns for captured content. */
+function capturedColumns(c: Captured, emptyPrompt: string, emptyCompletion: string): string {
+  const raw = (text: string): string =>
+    `<div class="msg raw"><div class="msg-role">raw</div><div class="msg-body"><pre class="text">${esc(text)}</pre></div></div>`;
+  const left =
+    c.promptRaw !== undefined
+      ? raw(c.promptRaw)
+      : c.prompt && c.prompt.length > 0
+        ? c.prompt.map(renderMessage).join("")
+        : `<div class="muted">${emptyPrompt}</div>`;
+  const right =
+    c.completionRaw !== undefined
+      ? raw(c.completionRaw)
+      : c.completion
+        ? renderMessage(c.completion)
+        : `<div class="muted">${emptyCompletion}</div>`;
+  return `<div class="msgs">
+    <div class="msgcol"><h3>prompt → API</h3>${left}</div>
+    <div class="msgcol"><h3>completion ← API</h3>${right}</div>
+  </div>`;
 }
 
 /** Render a single captured message (text, reasoning, tool calls). */
 function renderMessage(m: Message): string {
   const role = String((m as { role?: string }).role ?? "?");
   let body = "";
+  // A tool result names the call it answers; earlier versions recorded the key in snake_case.
+  const toolCallId = m.toolCallId ?? (m as { tool_call_id?: string }).tool_call_id;
+  if (toolCallId) body += `<div class="muted">← result for ${esc(toolCallId)}</div>`;
   for (const p of m.content ?? []) {
     if (p.type === "text" && p.text) body += `<pre class="text">${esc(p.text)}</pre>`;
     else if ((p.type === "thinking" || p.type === "redacted_thinking") && p.text)
@@ -1708,67 +1896,46 @@ function renderMessage(m: Message): string {
 
 /** Side-by-side prompt/completion panel when content was captured. */
 function messagesPanel(span: Span): string {
-  const prompt = parseMessages(attrStr(span.attributes, A.prompt));
-  const completion = parseMessages(attrStr(span.attributes, A.completion));
-  const reasoning = parseReasoning(attrStr(span.attributes, A.reasoning));
-  if (prompt.length === 0 && completion.length === 0 && reasoning.length === 0) return "";
-
-  const left = prompt.length ? prompt.map(renderMessage).join("") : `<div class="muted">(no prompt captured)</div>`;
-  let right = completion.length ? completion.map(renderMessage).join("") : "";
-  if (reasoning.length) {
-    right += `<details class="reason" open><summary>reasoning (${reasoning.length})</summary>${reasoning.map((r) => `<pre>${esc(r)}</pre>`).join("")}</details>`;
-  }
-  if (!right) right = `<div class="muted">(no completion captured)</div>`;
-
+  const c = readCaptured(span.attributes);
+  if (!capturedAny(c)) return "";
   return `<div class="panel">
   <h2>messages</h2>
-  <div class="panel-body"><div class="msgs">
-    <div class="msgcol"><h3>prompt → API</h3>${left}</div>
-    <div class="msgcol"><h3>completion ← API</h3>${right}</div>
-  </div></div>
+  <div class="panel-body">${capturedColumns(c, "(no prompt captured)", "(no completion captured)")}</div>
 </div>`;
 }
 
-function parseReasoning(raw: string | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const v = JSON.parse(raw);
-    // Reasoning is stored as an array of thinking parts ({ type, text }) by
-    // encodeThinking; pull the text out instead of String()-ing the object
-    // (which rendered as "[object Object]").
-    const toText = (x: unknown): string =>
-      typeof x === "string"
-        ? x
-        : x && typeof x === "object" && "text" in x
-          ? String((x as { text?: unknown }).text ?? "")
-          : JSON.stringify(x);
-    return Array.isArray(v) ? v.map(toText) : [toText(v)];
-  } catch {
-    return [raw];
-  }
-}
-
-/** Tool-call summary (name + input/output sizes) for tool spans. */
+/** Tool-call summary (name, call ID, input/output sizes and captured arguments/result) for tool spans. */
 function toolIOPanel(span: Span): string {
-  const name = attrStr(span.attributes, A.toolName);
+  const a = span.attributes;
+  const name = attrStr(a, A.toolName);
   if (!name) return "";
-  const inB = attrNum(span.attributes, A.toolIn);
-  const outB = attrNum(span.attributes, A.toolOut);
+  const inB = firstNum(a, A.toolIn, A.legacyToolIn);
+  const outB = firstNum(a, A.toolOut, A.legacyToolOut);
+  const callId = attrStr(a, A.toolCallId);
+  const args = attrStr(a, A.toolArgs);
+  const result = attrStr(a, A.toolResult);
+  const io =
+    args !== undefined || result !== undefined
+      ? `<div class="msgs">
+    <div class="msgcol"><h3>arguments</h3>${args !== undefined ? `<pre class="text">${esc(args)}</pre>` : `<div class="muted">(none)</div>`}</div>
+    <div class="msgcol"><h3>result</h3>${result !== undefined ? `<pre class="text">${esc(result)}</pre>` : `<div class="muted">(none)</div>`}</div>
+  </div>`
+      : "";
   return `<div class="panel">
   <h2>tool call</h2>
   <div class="panel-body"><div class="meta">
     <div class="cell"><div class="k">tool</div><div class="v">${esc(name)}</div></div>
+    ${callId ? `<div class="cell"><div class="k">call id</div><div class="v">${esc(callId)}</div></div>` : ""}
     <div class="cell"><div class="k">input size</div><div class="v">${inB ?? "—"} bytes</div></div>
     <div class="cell"><div class="k">output size</div><div class="v">${outB ?? "—"} bytes</div></div>
-  </div></div>
+  </div>${io}</div>
 </div>`;
 }
 
 /** Full attribute table (content attributes are shown in their own panels). */
 function attributesPanel(span: Span): string {
-  const hidden = new Set<string>([A.prompt, A.completion, A.reasoning]);
   const entries = Object.entries(span.attributes)
-    .filter(([k]) => !hidden.has(k))
+    .filter(([k]) => !CONTENT_KEYS.has(k))
     .sort(([a], [b]) => a.localeCompare(b));
   if (entries.length === 0) return "";
   const rows = entries
@@ -1815,9 +1982,7 @@ function stepsPage(store: Store, runId: string): string {
     a.startTimeUnixNano < b.startTimeUnixNano ? -1 : a.startTimeUnixNano > b.startTimeUnixNano ? 1 : 0;
 
   const nodeSpans = spans.filter((s) => s.name === SPAN.node).sort(cmp);
-  const anyCaptured = spans.some((s) =>
-    s.name === SPAN.generate || s.name === SPAN.stream ? attrStr(s.attributes, A.prompt) !== undefined : false,
-  );
+  const anyCaptured = spans.some((s) => kindOf(s) === "model" && capturedAny(readCaptured(s.attributes)));
 
   const replayHint = anyCaptured
     ? ""
@@ -1831,13 +1996,25 @@ function stepsPage(store: Store, runId: string): string {
   let cards = "";
   if (nodeSpans.length === 0) {
     // No graph-node spans: fall back to listing model/tool calls flatly.
-    const calls = spans.filter((s) => s.name !== SPAN.run).sort(cmp);
+    const calls = spans.filter((s) => kindOf(s) !== "run").sort(cmp);
     cards = `<div class="step"><div class="step-body">${calls.map((s) => callCard(runId, s)).join("") || `<div class="empty">No calls recorded.</div>`}</div></div>`;
   } else {
     cards = nodeSpans
       .map((node, i) => {
         const nodeName = attrStr(node.attributes, A.node) ?? attrStr(node.attributes, A.label) ?? `step ${i + 1}`;
-        const children = (byParent.get(node.spanId) ?? []).sort(cmp);
+        // Model and tool calls at any depth under the node (a call made inside
+        // another span still belongs to the step), plus the node's other
+        // direct children.
+        const children: Span[] = [];
+        const walk = (id: string, depth: number): void => {
+          for (const c of byParent.get(id) ?? []) {
+            const k = kindOf(c);
+            if (k === "model" || k === "tool" || depth === 0) children.push(c);
+            walk(c.spanId, depth + 1);
+          }
+        };
+        walk(node.spanId, 0);
+        children.sort(cmp);
         const status = node.statusCode === "error" ? "error" : "ok";
         const inner = children.length
           ? children.map((c) => callCard(runId, c)).join("")
@@ -1865,38 +2042,31 @@ function stepsPage(store: Store, runId: string): string {
 /** Render a provider or tool call inside a step card. */
 function callCard(runId: string, span: Span): string {
   const link = `/runs/${enc(runId)}/spans/${enc(span.spanId)}`;
-  if (span.name === SPAN.generate || span.name === SPAN.stream) {
+  const kind = kindOf(span);
+  if (kind === "model") {
     const model = attrStr(span.attributes, A.respModel) ?? attrStr(span.attributes, A.reqModel) ?? "model";
-    const provider = attrStr(span.attributes, A.provider) ?? attrStr(span.attributes, A.system);
-    const finish = attrStr(span.attributes, A.finish);
+    const provider = providerOf(span.attributes);
+    const finish = finishOf(span.attributes);
     const inTok = attrNum(span.attributes, A.inTokens);
     const outTok = attrNum(span.attributes, A.outTokens);
     const tokens = inTok !== undefined || outTok !== undefined ? ` · in ${inTok ?? "?"} / out ${outTok ?? "?"} tok` : "";
-    const tail = `${tokens}${finish ? ` · ${esc(finish)}` : ""}`;
+    const streamed = span.attributes[A.streaming] === true ? " · streamed" : "";
+    const tail = `${tokens}${finish ? ` · ${esc(finish)}` : ""}${streamed}`;
     const provLabel = provider ? `<span class="subtle">${esc(provider)}</span> ` : "";
-    const prompt = parseMessages(attrStr(span.attributes, A.prompt));
-    const completion = parseMessages(attrStr(span.attributes, A.completion));
-    const reasoning = parseReasoning(attrStr(span.attributes, A.reasoning));
-    let content = "";
-    if (prompt.length || completion.length || reasoning.length) {
-      const left = prompt.length ? prompt.map(renderMessage).join("") : `<div class="muted">(no prompt)</div>`;
-      let right = completion.map(renderMessage).join("");
-      if (reasoning.length)
-        right += `<details class="reason"><summary>reasoning</summary>${reasoning.map((r) => `<pre>${esc(r)}</pre>`).join("")}</details>`;
-      if (!right) right = `<div class="muted">(no completion)</div>`;
-      content = `<div class="msgs"><div class="msgcol"><h3>prompt → API</h3>${left}</div><div class="msgcol"><h3>completion ← API</h3>${right}</div></div>`;
-    } else {
-      content = `<div class="hint">No captured content. <a href="${link}">span details →</a></div>`;
-    }
+    const err = span.statusCode === "error" ? ` <span class="badge err">error</span>` : "";
+    const c = readCaptured(span.attributes);
+    const content = capturedAny(c)
+      ? capturedColumns(c, "(no prompt)", "(no completion)")
+      : `<div class="hint">No captured content. <a href="${link}">span details →</a></div>`;
     return `<div class="call">
-  <div class="call-head"><span class="kind model">model call</span>${provLabel}<a href="${link}">${esc(model)}</a><span class="meta-inline">${fmtDur(spanDuration(span))}${tail}</span></div>
+  <div class="call-head"><span class="kind model">model call</span>${provLabel}<a href="${link}">${esc(model)}</a>${err}<span class="meta-inline">${fmtDur(spanDuration(span))}${tail}</span></div>
   ${content}
 </div>`;
   }
-  if (span.name === SPAN.tool) {
+  if (kind === "tool") {
     const name = attrStr(span.attributes, A.toolName) ?? shortName(span.name);
-    const inB = attrNum(span.attributes, A.toolIn);
-    const outB = attrNum(span.attributes, A.toolOut);
+    const inB = firstNum(span.attributes, A.toolIn, A.legacyToolIn);
+    const outB = firstNum(span.attributes, A.toolOut, A.legacyToolOut);
     const sizes = `in ${inB ?? "?"}B / out ${outB ?? "?"}B`;
     const err = span.statusCode === "error" ? ` <span class="badge err">error</span>` : "";
     return `<div class="call">

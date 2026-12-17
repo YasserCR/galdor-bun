@@ -291,6 +291,163 @@ describe("dashboard handler", () => {
     expect(body).toContain('data-theme="light"'); // the light palette is defined
   });
 
+  test("steps page shows model calls (generate and stream) and tool calls in both recorded forms", async () => {
+    const st = Store.open(":memory:");
+    const t0 = 1_700_000_000_000_000_000n;
+    const at = (ms: number): bigint => t0 + BigInt(ms) * 1_000_000n;
+    st.insertSpans([
+      span({
+        spanId: "root",
+        traceId: "t1",
+        runId: "run-steps",
+        name: "invoke_agent helper",
+        attributes: { "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "helper" },
+      }),
+      span({
+        spanId: "node1",
+        traceId: "t1",
+        parentSpanId: "root",
+        name: "galdor.graph.node",
+        startTimeUnixNano: at(1),
+        attributes: { "galdor.node.name": "model" },
+      }),
+      // A streamed model call, recorded with the semantic conventions.
+      span({
+        spanId: "gen1",
+        traceId: "t1",
+        parentSpanId: "node1",
+        name: "chat claude-haiku-4-5",
+        startTimeUnixNano: at(2),
+        attributes: {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.provider.name": "anthropic",
+          "gen_ai.request.model": "claude-haiku-4-5",
+          "galdor.provider.streaming": true,
+          "gen_ai.response.finish_reasons": ["tool_call"],
+          "galdor.response.stop_reason": "tool_use",
+          "gen_ai.input.messages": `[{"role":"user","parts":[{"type":"text","content":"hello there"}]}]`,
+          "gen_ai.output.messages":
+            `[{"role":"assistant","parts":[{"type":"reasoning","content":"thinking it over"},` +
+            `{"type":"tool_call","id":"c1","name":"calculator","arguments":{"a":2}}]}]`,
+        },
+      }),
+      // A tool call nested one level deeper than the node.
+      span({
+        spanId: "wrap",
+        traceId: "t1",
+        parentSpanId: "node1",
+        name: "custom.wrapper",
+        startTimeUnixNano: at(3),
+      }),
+      span({
+        spanId: "tool1",
+        traceId: "t1",
+        parentSpanId: "wrap",
+        name: "execute_tool calculator",
+        startTimeUnixNano: at(4),
+        attributes: {
+          "gen_ai.operation.name": "execute_tool",
+          "gen_ai.tool.name": "calculator",
+          "galdor.tool.input_size_bytes": 18,
+          "galdor.tool.output_size_bytes": 5,
+        },
+      }),
+      span({
+        spanId: "node2",
+        traceId: "t1",
+        parentSpanId: "root",
+        name: "galdor.graph.node",
+        startTimeUnixNano: at(5),
+        attributes: { "galdor.node.name": "tools" },
+      }),
+      // A streamed model call in the shape earlier versions recorded.
+      span({
+        spanId: "gen2",
+        traceId: "t1",
+        parentSpanId: "node2",
+        name: "galdor.provider.stream",
+        startTimeUnixNano: at(6),
+        attributes: {
+          "galdor.provider.name": "openai",
+          "gen_ai.request.model": "gpt-legacy",
+          "gen_ai.response.finish_reasons": "end_turn",
+          "gen_ai.prompt": JSON.stringify([{ role: "user", content: [{ type: "text", text: "legacy prompt" }] }]),
+          "gen_ai.completion": JSON.stringify({ role: "assistant", content: [{ type: "text", text: "legacy answer" }] }),
+          "gen_ai.reasoning": JSON.stringify(["legacy thought"]),
+        },
+      }),
+    ]);
+    const body = await mk(st)(new Request("http://127.0.0.1/runs/run-steps/steps")).text();
+    expect(body).not.toContain("captureContent"); // content was captured
+    expect(body).toContain("claude-haiku-4-5");
+    expect(body).toContain("hello there");
+    expect(body).toContain("thinking it over");
+    expect(body).toContain("calculator");
+    expect(body).toContain("tool_use");
+    expect(body).toContain("in 18B / out 5B");
+    expect(body).toContain("gpt-legacy");
+    expect(body).toContain("legacy prompt");
+    expect(body).toContain("legacy answer");
+    expect(body).toContain("legacy thought");
+    expect(body).toContain("streamed");
+
+    const run = await mk(st)(new Request("http://127.0.0.1/runs/run-steps")).text();
+    expect(run).toContain("anthropic");
+    expect(run).toContain("openai");
+  });
+
+  test("span detail page reads the semantic conventions' content and keeps undecodable content raw", async () => {
+    const st = Store.open(":memory:");
+    st.insertSpans([
+      span({ spanId: "root", traceId: "t1", runId: "run-1", name: "invoke_workflow" }),
+      span({
+        spanId: "gen",
+        traceId: "t1",
+        parentSpanId: "root",
+        name: "chat demo-model",
+        attributes: {
+          "gen_ai.operation.name": "chat",
+          "gen_ai.provider.name": "gcp.gemini",
+          "gen_ai.request.model": "demo-model",
+          "gen_ai.response.id": "resp-42",
+          "gen_ai.usage.cache_read.input_tokens": 7,
+          "gen_ai.input.messages":
+            `[{"role":"user","parts":[{"type":"text","content":"ping"}]},` +
+            `{"role":"tool","parts":[{"type":"tool_call_response","id":"c9","response":"tool says hi"}]}]`,
+          "gen_ai.output.messages": "not json",
+        },
+      }),
+      span({
+        spanId: "tool",
+        traceId: "t1",
+        parentSpanId: "root",
+        name: "execute_tool add",
+        attributes: {
+          "gen_ai.operation.name": "execute_tool",
+          "gen_ai.tool.name": "add",
+          "gen_ai.tool.call.id": "call_7",
+          "gen_ai.tool.call.arguments": `{"a":2,"b":3}`,
+          "gen_ai.tool.call.result": `{"sum":5}`,
+          "galdor.tool.input_size_bytes": 13,
+        },
+      }),
+    ]);
+    const h = mk(st);
+    const page = await h(new Request("http://127.0.0.1/runs/run-1/spans/gen")).text();
+    expect(page).toContain("gcp.gemini");
+    expect(page).toContain("resp-42");
+    expect(page).toContain("ping");
+    expect(page).toContain("result for c9");
+    expect(page).toContain("tool says hi");
+    expect(page).toContain("not json"); // kept raw
+    expect(page).not.toContain("gen_ai.input.messages"); // shown in its panel, not the attribute table
+
+    const toolPage = await h(new Request("http://127.0.0.1/runs/run-1/spans/tool")).text();
+    expect(toolPage).toContain("call_7");
+    expect(toolPage).toContain("13 bytes");
+    expect(toolPage).toContain("{&quot;sum&quot;:5}");
+  });
+
   test("steps page lists graph nodes and hints when no content was captured", async () => {
     const h = mk(seededStore());
     const body = await h(new Request("http://127.0.0.1/runs/run-1/steps")).text();

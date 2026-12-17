@@ -22,10 +22,11 @@ import {
   type ToolCall,
   textPart,
   thinkingPart,
+  type Usage,
 } from "@galdor/core/schema";
 
 /** Build a typed invalid-request error for a request that cannot be lowered to the wire. */
-function invalidRequest(message: string): InvalidRequestError {
+export function invalidRequest(message: string): InvalidRequestError {
   return new InvalidRequestError({ kind: "invalid_request", provider: "openai", statusCode: 0, message });
 }
 
@@ -109,12 +110,17 @@ interface WireTokenDetails {
   cached_tokens?: number;
 }
 
+interface WireCompletionDetails {
+  reasoning_tokens?: number;
+}
+
 /** Token accounting block as returned by OpenAI, in its snake_case form. */
 export interface WireUsage {
   prompt_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
   prompt_tokens_details?: WireTokenDetails;
+  completion_tokens_details?: WireCompletionDetails;
 }
 
 interface WireResponseMessage {
@@ -147,7 +153,7 @@ function toBase64(data: Uint8Array): string {
 }
 
 /** Render an image part as OpenAI's image_url.url (direct URL or data: URL). */
-function imageToURL(img: ImageContent): string {
+export function imageToURL(img: ImageContent): string {
   if (img.url && img.url !== "") return img.url;
   if (img.data && img.data.length > 0) {
     if (!img.media) throw invalidRequest("openai: inline image missing media (MIME type)");
@@ -229,7 +235,7 @@ function stringifyArguments(args: JSONValue): string {
   return JSON.stringify(args);
 }
 
-function toolChoiceToWire(c: Request["toolChoice"]): string | undefined {
+export function toolChoiceToWire(c: Request["toolChoice"]): string | undefined {
   switch (c) {
     case "auto":
       return "auto";
@@ -279,7 +285,7 @@ function responseFormatToWire(rf: Request["responseFormat"]): WireRespFormat | u
  * role or unsupported content type.
  * @example
  * ```ts
- * const wire = buildRequest({ model: "gpt-4o-mini", messages }, false);
+ * const wire = buildRequest({ model: "gpt-4.1-mini", messages }, false);
  * ```
  */
 export function buildRequest(req: Request, stream: boolean, completionTokens = false): ChatRequest {
@@ -346,7 +352,13 @@ function decodeContent(content: string | WireContentPart[] | undefined): string 
   return out;
 }
 
-function parseArguments(raw: string | undefined): JSONValue {
+/**
+ * Decode a tool call's raw JSON arguments.
+ *
+ * @param raw - The arguments string as the API sent it.
+ * @returns The parsed value; `{}` when empty, the raw string when not JSON.
+ */
+export function parseArguments(raw: string | undefined): JSONValue {
   if (!raw || raw === "") return {};
   try {
     return JSON.parse(raw) as JSONValue;
@@ -360,15 +372,19 @@ function parseArguments(raw: string | undefined): JSONValue {
  *
  * @param u - The wire usage object, or `undefined` when absent.
  * @returns A usage record; missing fields default to 0. Cached prompt tokens are
- * reported as cache reads; cache-creation tokens are always 0.
+ * reported as cache reads; cache-creation tokens are always 0. Reasoning tokens
+ * are set when the API breaks them out.
  */
-export function usageFromWire(u: WireUsage | undefined) {
-  return {
+export function usageFromWire(u: WireUsage | undefined): Usage {
+  const out: Usage = {
     inputTokens: u?.prompt_tokens ?? 0,
     outputTokens: u?.completion_tokens ?? 0,
     cacheCreationTokens: 0,
     cacheReadTokens: u?.prompt_tokens_details?.cached_tokens ?? 0,
   };
+  const reasoning = u?.completion_tokens_details?.reasoning_tokens;
+  if (typeof reasoning === "number") out.reasoningTokens = reasoning;
+  return out;
 }
 
 /**
@@ -404,7 +420,7 @@ export function normalizeFinishReason(s: string | undefined): StopReason {
  * @param r - The decoded wire response.
  * @param raw - Optional raw response bytes, attached as `providerRaw` when given.
  * @returns The assembled galdor {@link Response} with message, stop reason,
- * usage and model.
+ * usage, model and response ID.
  */
 export function responseFromWire(r: ChatResponse, raw?: Uint8Array): Response {
   const message: Message = { role: Role.Assistant, content: [] };
@@ -434,6 +450,7 @@ export function responseFromWire(r: ChatResponse, raw?: Uint8Array): Response {
     stopReason,
     usage: usageFromWire(r.usage),
     model: r.model ?? "",
+    ...(r.id ? { id: r.id } : {}),
     ...(raw ? { providerRaw: raw } : {}),
   };
 }

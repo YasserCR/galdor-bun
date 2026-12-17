@@ -13,7 +13,7 @@
  * {@link Response}.
  */
 
-import { InvalidRequestError, type Request, type Response, type ToolChoice } from "@galdor/core/provider";
+import { InvalidRequestError, type ReasoningConfig, type Request, type Response, type ToolChoice } from "@galdor/core/provider";
 import {
   type ContentPart,
   ContentType,
@@ -28,6 +28,7 @@ import {
   textPart,
   type Usage,
 } from "@galdor/core/schema";
+import { adaptiveThinking, forcedToolChoiceUnsupported } from "./models.ts";
 
 /** Build a typed invalid-request error for a request that cannot be lowered to the wire. */
 function invalidRequest(message: string): InvalidRequestError {
@@ -42,7 +43,8 @@ interface ContentBlock {
   image?: { format: string; source: { bytes: string } };
   toolUse?: { toolUseId: string; name: string; input: unknown };
   toolResult?: { toolUseId: string; content: Array<{ text: string }> };
-  reasoningContent?: { reasoningText?: { text: string; signature?: string }; redactedContent?: string };
+  // redactedContent is the encrypted block's bytes, base64-encoded.
+  reasoningContent?: { reasoningText?: { text?: string; signature?: string }; redactedContent?: string };
 }
 
 /** One turn in the Converse conversation array (role plus content blocks). */
@@ -94,6 +96,14 @@ export interface WireUsage {
 /** Lowest reasoning budget Bedrock accepts when extended thinking is enabled. */
 const MIN_REASONING_BUDGET = 1024;
 
+/** Standard (padded) base64, the encoding Converse uses for blob fields. */
+const STD_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/** Whether `s` is a non-empty standard base64 string, i.e. a blob this adapter can send back. */
+function isBlob(s: string): boolean {
+  return s !== "" && STD_BASE64.test(s);
+}
+
 /** Encode raw image bytes as a base64 string; Converse blob fields travel as base64. */
 function toBase64(data: Uint8Array): string {
   return Buffer.from(data).toString("base64");
@@ -138,7 +148,8 @@ function imageToBlock(img: ImageContent): ContentBlock {
  * Convert galdor content parts into Converse content blocks.
  *
  * Empty text parts are dropped, and unsigned reasoning is skipped because it
- * cannot be replayed; signed thinking is re-emitted with its signature so a
+ * cannot be replayed; signed thinking is re-emitted with its signature (even
+ * with empty text), and redacted reasoning with its encrypted bytes, so a
  * reasoning + tools turn can complete.
  *
  * @throws {Error} On an image part missing its image, or an unsupported part type.
@@ -159,7 +170,9 @@ function partsToBlocks(parts: ContentPart[]): ContentBlock[] {
         out.push({ reasoningContent: { reasoningText: { text: p.text ?? "", signature: p.signature } } });
         break;
       case ContentType.RedactedThinking:
-        if (!p.signature) continue;
+        // The signature carries the encrypted block's bytes as base64. One
+        // that isn't (not produced by this adapter) can't be replayed.
+        if (!p.signature || !isBlob(p.signature)) continue;
         out.push({ reasoningContent: { redactedContent: p.signature } });
         break;
       default:
@@ -209,6 +222,41 @@ function toolChoiceToWire(c: ToolChoice | undefined): WireToolChoice | undefined
   }
 }
 
+/**
+ * Send reasoning as `reasoning_config` with a thinking budget, the control for
+ * Claude models before 4.6 and the default for IDs the adapter can't read.
+ * `budget_tokens` must be at least 1024 and below `maxTokens`, and reasoning is
+ * incompatible with temperature / top_p.
+ */
+function applyBudgetThinking(out: ConverseRequest, rc: ReasoningConfig): void {
+  let budget = rc.budget ?? 0;
+  if (budget < MIN_REASONING_BUDGET) budget = MIN_REASONING_BUDGET;
+  const ic: InferenceConfig = out.inferenceConfig ?? {};
+  let maxTokens = budget + MIN_REASONING_BUDGET;
+  if (ic.maxTokens !== undefined && ic.maxTokens > budget) maxTokens = ic.maxTokens;
+  ic.maxTokens = maxTokens;
+  delete ic.temperature;
+  delete ic.topP;
+  out.inferenceConfig = ic;
+  out.additionalModelRequestFields = { reasoning_config: { type: "enabled", budget_tokens: budget } };
+}
+
+/**
+ * Send reasoning as adaptive thinking, the control for Claude 4.6 and later,
+ * which reject a thinking budget. The effort level goes in `output_config`;
+ * the reasoning comes back summarized. The budget is ignored, and sampling
+ * parameters are dropped.
+ */
+function applyAdaptiveThinking(out: ConverseRequest, rc: ReasoningConfig): void {
+  const fields: Record<string, unknown> = { thinking: { type: "adaptive", display: "summarized" } };
+  if (rc.effort) fields.output_config = { effort: rc.effort };
+  if (out.inferenceConfig) {
+    delete out.inferenceConfig.temperature;
+    delete out.inferenceConfig.topP;
+  }
+  out.additionalModelRequestFields = fields;
+}
+
 /** Build the `toolConfig` block from the request's tool definitions and choice. */
 function buildToolConfig(tools: ToolDef[], choice: ToolChoice | undefined): NonNullable<ConverseRequest["toolConfig"]> {
   const out: NonNullable<ConverseRequest["toolConfig"]> = {
@@ -224,9 +272,12 @@ function buildToolConfig(tools: ToolDef[], choice: ToolChoice | undefined): NonN
  *
  * System messages are hoisted into the `system` array; user, assistant and tool
  * messages become conversation turns, with consecutive tool results folded into
- * the preceding user turn. Enabling reasoning sets a thinking budget (clamped to
- * a minimum) via `additionalModelRequestFields`, grows `maxTokens` to cover it,
- * and drops sampling controls that are incompatible with extended thinking.
+ * the preceding user turn. Enabling reasoning goes through
+ * `additionalModelRequestFields`: Claude 4.6 and later get adaptive thinking
+ * with the effort in `output_config.effort`; every other ID gets a thinking
+ * budget (clamped to a minimum) with `maxTokens` grown to cover it. Either way
+ * the sampling controls incompatible with thinking are dropped. On models that
+ * reject a forced tool choice, `"required"` is sent as `"auto"`.
  *
  * @param req - The galdor request to lower.
  * @returns The fully-formed Converse request body.
@@ -272,19 +323,15 @@ export function buildConverseRequest(req: Request): ConverseRequest {
   if (inference) out.inferenceConfig = inference;
 
   if (req.reasoning?.enabled) {
-    let budget = req.reasoning.budget ?? 0;
-    if (budget < MIN_REASONING_BUDGET) budget = MIN_REASONING_BUDGET;
-    const ic: InferenceConfig = out.inferenceConfig ?? {};
-    let maxTokens = budget + MIN_REASONING_BUDGET;
-    if (ic.maxTokens !== undefined && ic.maxTokens > budget) maxTokens = ic.maxTokens;
-    ic.maxTokens = maxTokens;
-    delete ic.temperature; // incompatible with extended thinking
-    delete ic.topP;
-    out.inferenceConfig = ic;
-    out.additionalModelRequestFields = { reasoning_config: { type: "enabled", budget_tokens: budget } };
+    if (adaptiveThinking(req.model)) applyAdaptiveThinking(out, req.reasoning);
+    else applyBudgetThinking(out, req.reasoning);
   }
 
-  if (req.tools && req.tools.length > 0) out.toolConfig = buildToolConfig(req.tools, req.toolChoice);
+  if (req.tools && req.tools.length > 0) {
+    // These models answer a forced tool choice with a 400.
+    const choice = req.toolChoice === "required" && forcedToolChoiceUnsupported(req.model) ? "auto" : req.toolChoice;
+    out.toolConfig = buildToolConfig(req.tools, choice);
+  }
 
   // Forward only the user_id metadata, matching the other galdor adapters; other
   // keys are ignored per the Request.metadata contract.
@@ -337,7 +384,9 @@ export function usageFromWire(u: WireUsage | undefined): Usage {
  * Collapse a non-streaming {@link ConverseResponse} into a galdor {@link Response}.
  *
  * Text blocks become assistant content parts; `toolUse` blocks become tool
- * calls; `reasoningContent` text is preserved with its signature. The model
+ * calls; `reasoningContent` text is preserved with its signature (a signed
+ * block with empty text included), and encrypted reasoning as a redacted
+ * thinking part. The model
  * field is left empty for the caller to fill from the request, since Converse
  * does not echo the model id in its body.
  *
@@ -352,9 +401,15 @@ export function responseFromWire(body: ConverseResponse, raw?: Uint8Array): Resp
     } else if (b.toolUse) {
       toolCalls.push({ id: b.toolUse.toolUseId ?? "", name: b.toolUse.name ?? "", arguments: (b.toolUse.input ?? {}) as JSONValue });
     } else if (b.reasoningContent?.reasoningText) {
+      // A signed block with empty text is kept: the next turn of a tool loop
+      // needs it back.
       const rt = b.reasoningContent.reasoningText;
-      if (rt.text)
-        message.content.push({ type: ContentType.Thinking, text: rt.text, ...(rt.signature ? { signature: rt.signature } : {}) });
+      if (rt.text || rt.signature)
+        message.content.push({ type: ContentType.Thinking, text: rt.text ?? "", ...(rt.signature ? { signature: rt.signature } : {}) });
+    } else if (b.reasoningContent?.redactedContent) {
+      // Encrypted reasoning, carried as a redacted thinking part with its
+      // base64 bytes in the signature.
+      message.content.push({ type: ContentType.RedactedThinking, signature: b.reasoningContent.redactedContent });
     }
   }
   if (toolCalls.length > 0) message.toolCalls = toolCalls;

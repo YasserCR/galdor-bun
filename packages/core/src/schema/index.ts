@@ -300,6 +300,12 @@ export interface Usage {
   cacheCreationTokens: number;
   /** Tokens served from the provider cache. */
   cacheReadTokens: number;
+  /**
+   * Output tokens the model spent reasoning. Already a subset of
+   * {@link Usage.outputTokens}. Reported by providers that break them out
+   * (OpenAI, Google); absent otherwise.
+   */
+  reasoningTokens?: number;
 }
 
 /**
@@ -313,6 +319,27 @@ export interface Usage {
  */
 export function usageTotal(u: Usage): number {
   return u.inputTokens + u.outputTokens;
+}
+
+/**
+ * Field-by-field sum of two usage records, for totaling the usage of several
+ * calls. An optional count is present on the result when either side has it.
+ *
+ * @param a - The first usage record.
+ * @param b - The usage record to add.
+ * @returns A new record; neither argument is modified.
+ */
+export function usageAdd(a: Usage, b: Usage): Usage {
+  const out: Usage = {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    cacheCreationTokens: a.cacheCreationTokens + b.cacheCreationTokens,
+    cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
+  };
+  if (a.reasoningTokens !== undefined || b.reasoningTokens !== undefined) {
+    out.reasoningTokens = (a.reasoningTokens ?? 0) + (b.reasoningTokens ?? 0);
+  }
+  return out;
 }
 
 /**

@@ -3,7 +3,7 @@
  * BLOCK on each message it is shown.
  */
 
-import { judgeCall } from "../internal/judgecall.ts";
+import { DEFAULT_MAX_TOKENS, JudgeTruncatedError, judgeCall } from "../internal/judgecall.ts";
 import { GaldorError, type Provider } from "../provider/index.ts";
 import type { RunContext } from "../runtime/context.ts";
 import { type ContentPart, ContentType, type Message, messageText, Role, textPart } from "../schema/index.ts";
@@ -43,7 +43,12 @@ export interface LLMJudgeOptions {
   /** Distinguishes several judges in one agent (e.g. "guard_toxicity" vs
    * "guard_pii"). When omitted, `name()` returns "llm_judge". */
   nameOverride?: string;
-  /** Caps the judge's reply length. Default 16 — enough for ALLOW / BLOCK. */
+  /**
+   * Caps the judge's output, reasoning included. Default 2048: the reply is one
+   * word, but a reasoning model thinks before it answers. A judge that runs out
+   * of tokens before answering fails the check with a {@link GuardEvalError},
+   * not as a block.
+   */
   maxTokens?: number;
 }
 
@@ -65,9 +70,10 @@ Respond with ONLY the word ALLOW or BLOCK. No prose. No punctuation. No code fen
  * The judge is prompted to reply with exactly ALLOW or BLOCK. Parsing is
  * negation-aware ("Not allowed" never reads as an allow), and any reply that is
  * not a clear ALLOW or BLOCK fails closed: the message is blocked with a
- * {@link JudgeBlockedError}. A judge whose provider call fails — or that is
- * missing its provider or model — throws a {@link GuardEvalError} instead: the
- * run still stops, but an outage is not a policy verdict.
+ * {@link JudgeBlockedError}. A judge whose provider call fails, that runs out
+ * of output tokens before it answers, or that is missing its provider or model
+ * throws a {@link GuardEvalError} instead: the run still stops, but an outage is
+ * not a policy verdict.
  *
  * @param opts - Judge provider, model, policy and limits; see
  * {@link LLMJudgeOptions}.
@@ -90,13 +96,14 @@ export function llmJudge(opts: LLMJudgeOptions): InputGuard & OutputGuard & Kind
     if (subject.content.length === 0) return;
 
     let maxTok = opts.maxTokens ?? 0;
-    if (maxTok <= 0) maxTok = 16;
+    if (maxTok <= 0) maxTok = DEFAULT_MAX_TOKENS;
     let sys = JUDGE_SYSTEM_BASE;
     if (opts.rule) sys += `\n\nPolicy:\n${opts.rule}`;
 
     let reply: Message;
+    let cut: boolean;
     try {
-      reply = await judgeCall(opts.provider, opts.model, sys, subject, maxTok, ctx);
+      ({ message: reply, cut } = await judgeCall(opts.provider, opts.model, sys, subject, maxTok, ctx));
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
       throw new GuardEvalError(`guard evaluation failed: ${detail}`, { cause: e });
@@ -109,6 +116,12 @@ export function llmJudge(opts: LLMJudgeOptions): InputGuard & OutputGuard & Kind
       case "BLOCK":
         throw new JudgeBlockedError();
       default:
+        if (cut) {
+          // Cut off before a clear verdict: the check could not be evaluated,
+          // which is not a policy block.
+          const e = new JudgeTruncatedError(maxTok);
+          throw new GuardEvalError(`guard evaluation failed: ${e.message}`, { cause: e });
+        }
         throw new JudgeBlockedError(raw.trim());
     }
   };

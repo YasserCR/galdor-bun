@@ -148,10 +148,11 @@ try {
 Later — a different process, after a human approved it — resume, optionally editing the state on the way through:
 
 ```ts
+const saved = await checkpointer.load(runId);
 const final = await app.resume({
   checkpointer,
   runId,
-  overrideState: (s: S) => ({ ...s, draft: approvedText }),
+  overrideState: { ...saved!.state, draft: approvedText },
 });
 ```
 

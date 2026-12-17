@@ -1,6 +1,6 @@
 {
   "name": "@galdor/cli",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "description": "The galdor command-line tool (scry, ui, cast, doctor).",
   "author": {
@@ -23,6 +23,6 @@
     "@galdor/provider-google": "workspace:*",
     "@galdor/provider-openai": "workspace:*",
     "@galdor/providerset": "workspace:*",
-    "zod": "^4.0.0"
+    "zod": "^4.6.6"
   }
 }

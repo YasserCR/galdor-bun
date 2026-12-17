@@ -155,5 +155,5 @@ export function parseRetryAfter(value: string, now: Date): number | null {
   const when = Date.parse(trimmed);
   if (Number.isNaN(when)) return null;
   const secs = Math.ceil((when - now.getTime()) / 1000);
-  return secs >= 0 ? secs : 0;
+  return Math.max(secs, 0);
 }

@@ -22,12 +22,13 @@
  * ```
  */
 
+import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { SqliteDriver } from "./driver.ts";
 
 export type { SqliteDriver, SqliteStatement, SqlParam } from "./driver.ts";
 
-const require = createRequire(import.meta.url);
+const nodeRequire = createRequire(import.meta.url);
 
 /**
  * Open a backend-appropriate {@link SqliteDriver} for `path`, selecting
@@ -52,14 +53,17 @@ const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
  *
  * The driver module is loaded with a runtime-guarded synchronous `require`, so
  * Bun never loads the Node backend (or its native imports) and vice-versa,
- * while keeping {@link Store.open} synchronous.
+ * while keeping {@link Store.open} synchronous. Under Bun the global `require`
+ * is used, which `bun build --compile` follows, so a compiled binary carries
+ * the Bun driver; Node's ES modules have no global `require`, so Node gets one
+ * from `createRequire`.
  */
 function selectDriver(path: string): SqliteDriver {
   if (isBun) {
     const { openBunDriver } = require("./driver.bun") as typeof import("./driver.bun.ts");
     return openBunDriver(path);
   }
-  const { openNodeDriver } = require("./driver.node") as typeof import("./driver.node.ts");
+  const { openNodeDriver } = nodeRequire("./driver.node") as typeof import("./driver.node.ts");
   return openNodeDriver(path);
 }
 
@@ -246,7 +250,7 @@ export class Store {
    */
   static openExisting(path: string): Store {
     if (path === "") throw new Error("store: empty path");
-    if (!path.startsWith(":") && !require("node:fs").existsSync(path)) {
+    if (!path.startsWith(":") && !existsSync(path)) {
       throw new Error(`store: database ${path} does not exist (check --db or $GALDOR_DB)`);
     }
     return Store.open(path);
@@ -447,7 +451,8 @@ export class Store {
    * percentiles, grouped as requested.
    *
    *  - `"overall"` — a single row over every span (key `""`).
-   *  - `"provider"` — one row per `galdor.provider.name`, over provider spans.
+   *  - `"provider"` — one row per `gen_ai.provider.name` (or `galdor.provider.name`
+   *    on runs recorded by earlier versions), over provider spans.
    *  - `"model"` — one row per `gen_ai.request.model`, over provider spans.
    *
    * Provider/model groupings exclude non-provider spans (graph, tool) so their
@@ -467,19 +472,25 @@ export class Store {
         .all<StatRow>();
       return [statsFromRows("", rows)];
     }
-    const attrKey = by === "provider" ? "galdor.provider.name" : "gen_ai.request.model";
+    // Runs recorded by earlier galdor versions carry the provider as
+    // galdor.provider.name.
+    const keys = by === "provider" ? ["gen_ai.provider.name", "galdor.provider.name"] : ["gen_ai.request.model"];
     const rows = this.#db
       .prepare(
         `SELECT name, attrs_json, status_code,
                 end_time_unix_nano - start_time_unix_nano AS dur
-         FROM spans
-         WHERE name IN ('galdor.provider.generate', 'galdor.provider.stream')`,
+         FROM spans`,
       )
       .all<StatRow>();
     const groups = new Map<string, StatRow[]>();
     for (const r of rows) {
       const attrs = r.attrs_json && r.attrs_json !== "{}" ? JSON.parse(r.attrs_json) : {};
-      const key = attrs[attrKey];
+      if (!isProviderSpan(r.name, attrs)) continue;
+      let key: unknown;
+      for (const k of keys) {
+        key = attrs[k];
+        if (typeof key === "string" && key !== "") break;
+      }
       if (typeof key !== "string" || key === "") continue;
       const bucket = groups.get(key);
       if (bucket) bucket.push(r);
@@ -568,6 +579,16 @@ export interface Stats {
   latencyP99Ns: bigint;
   /** Maximum duration, nanoseconds. */
   latencyMaxNs: bigint;
+}
+
+/** Names of provider spans recorded by earlier galdor versions; current ones carry `gen_ai.operation.name`. */
+const LEGACY_PROVIDER_SPANS = new Set(["galdor.provider.generate", "galdor.provider.stream"]);
+
+/** Reports whether a stored span is a model call. */
+function isProviderSpan(name: string, attrs: Record<string, unknown>): boolean {
+  const op = attrs["gen_ai.operation.name"];
+  if (typeof op === "string" && op !== "") return op === "chat";
+  return LEGACY_PROVIDER_SPANS.has(name);
 }
 
 /** One row scanned for the metrics rollup. */

@@ -34,7 +34,7 @@ import { userMessage, messageText } from "@galdor/core/schema";
 const provider = newBedrock({ region: "us-east-1" }); // default AWS chain
 
 const res = await provider.generate({
-  model: "anthropic.claude-3-haiku-20240307-v1:0",
+  model: "global.anthropic.claude-haiku-4-5-20251001-v1:0",
   messages: [userMessage("Explain MCP in one sentence.")],
 });
 console.log(messageText(res.message), res.usage);
@@ -51,6 +51,24 @@ const [vec] = await embedder.embed(["quito ecuador capital"]);
 
 Titan and Cohere embedding families are supported; unknown model ids are
 rejected at construction, and throttling/5xx responses are retried with backoff.
+
+## Notes
+
+- Model IDs: recent Claude models are typically served only through an
+  inference profile (`global.anthropic.…` or `us.anthropic.…`); use the
+  prefixed ID the Bedrock console lists for your account.
+- Tool choice: Converse has no "none" mode, so `toolChoice: "none"` keeps the
+  tools declared, sets no choice, and drops any tool call from the response.
+  Claude Opus and Sonnet 5.5 and later, and Fable and Mythos 5.1 and later,
+  reject a forced tool choice, so on them `toolChoice: "required"` is sent as
+  `auto`.
+- Reasoning: on Claude 4.6 and later, `reasoning` is sent as adaptive thinking
+  with summarized output, and `reasoning.effort` as `output_config.effort`;
+  `budget` is ignored. Older Claude models, and model IDs that don't name a
+  Claude model (application inference profile ARNs, other vendors), get
+  `reasoning_config` with a thinking budget. Each reasoning block comes back as
+  its own thinking part with its signature, encrypted blocks as redacted
+  thinking parts; send the assistant message back unchanged on the next turn.
 
 ## License
 

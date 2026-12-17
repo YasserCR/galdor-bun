@@ -14,7 +14,7 @@
  */
 
 import { type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
-import { ContentType, type Message, Role, type StopReason, type Usage } from "@galdor/core/schema";
+import { type ContentPart, ContentType, type Message, Role, type StopReason, type Usage } from "@galdor/core/schema";
 import { normalizeStopReason } from "./convert.ts";
 import { normalizeHTTPError, streamException } from "./errors.ts";
 import { decodeEventStream } from "./eventstream.ts";
@@ -22,6 +22,34 @@ import { decodeEventStream } from "./eventstream.ts";
 /** A zero-valued usage accumulator to fill in as the stream reports token counts. */
 function emptyUsage(): Usage {
   return { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
+}
+
+/** One streamed reasoning block: its text and signature, or its encrypted bytes. */
+interface ReasoningBlock {
+  text: string;
+  signature: string;
+  redacted: Uint8Array[];
+}
+
+/**
+ * Build the terminal assistant {@link Message} carrying the streamed reasoning
+ * blocks in content-block order, or `undefined` when none was streamed. Each
+ * block is its own part with its own signature; a signed block with empty text
+ * is kept, and an encrypted block becomes a redacted thinking part with its
+ * bytes base64-encoded in the signature.
+ */
+function reasoningMessage(blocks: Map<number, ReasoningBlock>): Message | undefined {
+  const content: ContentPart[] = [];
+  for (const i of [...blocks.keys()].sort((a, b) => a - b)) {
+    const b = blocks.get(i)!;
+    const redacted = Buffer.concat(b.redacted);
+    if (redacted.length > 0) {
+      content.push({ type: ContentType.RedactedThinking, signature: redacted.toString("base64") });
+    } else if (b.text !== "" || b.signature !== "") {
+      content.push({ type: ContentType.Thinking, text: b.text, signature: b.signature });
+    }
+  }
+  return content.length > 0 ? { role: Role.Assistant, content } : undefined;
 }
 
 /** Decoded payload of a Converse stream event; fields are populated by event type. */
@@ -34,7 +62,7 @@ interface StreamEvent {
   delta?: {
     text?: string;
     toolUse?: { input?: string };
-    reasoningContent?: { text?: string; signature?: string };
+    reasoningContent?: { text?: string; signature?: string; redactedContent?: string };
   };
   // messageStop
   stopReason?: string;
@@ -81,8 +109,8 @@ export async function* streamConverse(
   const usage = emptyUsage();
   let stopReason: StopReason = "end_turn";
   let started = false;
-  let reasoning = "";
-  let signature = "";
+  // Reasoning deltas by content-block index, kept off the live stream.
+  const reasoning = new Map<number, ReasoningBlock>();
 
   const decoder = new TextDecoder();
 
@@ -127,8 +155,16 @@ export async function* streamConverse(
             toolCallDelta: { id: st?.id ?? "", name: st?.name ?? "", argumentsDelta: d.toolUse.input ?? "" },
           };
         } else if (d?.reasoningContent) {
-          if (typeof d.reasoningContent.text === "string") reasoning += d.reasoningContent.text;
-          if (typeof d.reasoningContent.signature === "string") signature += d.reasoningContent.signature;
+          const idx = payload.contentBlockIndex ?? 0;
+          let b = reasoning.get(idx);
+          if (!b) {
+            b = { text: "", signature: "", redacted: [] };
+            reasoning.set(idx, b);
+          }
+          const rc = d.reasoningContent;
+          if (typeof rc.text === "string") b.text += rc.text;
+          else if (typeof rc.signature === "string") b.signature += rc.signature;
+          else if (typeof rc.redactedContent === "string") b.redacted.push(Buffer.from(rc.redactedContent, "base64"));
         }
         break;
       }
@@ -151,10 +187,7 @@ export async function* streamConverse(
 
   // Carry any streamed reasoning on the terminal message so collectStream can
   // place it ahead of the answer text.
-  const message: Message | undefined =
-    reasoning !== ""
-      ? { role: Role.Assistant, content: [{ type: ContentType.Thinking, text: reasoning, ...(signature ? { signature } : {}) }] }
-      : undefined;
+  const message = reasoningMessage(reasoning);
 
   yield { type: EventType.MessageStop, stopReason, usage, model, ...(message ? { message } : {}) };
 }

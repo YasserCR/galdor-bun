@@ -44,10 +44,21 @@ interface Config {
   forceToolUse?: boolean;    // the first turn must call a tool
   inputGuards?: InputGuard[];    // vet user messages before the model
   outputGuards?: OutputGuard[];  // vet model messages before they're returned
+
+  compact?: Compactor;       // shorten the conversation before each model call
+  tokenBudget?: number;      // stop once the run has used this many tokens
+
+  needsApproval?: (call: ToolCall) => boolean;                                  // calls a person must approve
+  approve?: (call: ToolCall, ctx: RunContext) => Approval | Promise<Approval>;  // ask while the run waits
+
+  clientTools?: ToolDef[];          // tools the caller runs itself
+  onStream?: (event: Event) => void; // stream each model call
 }
 ```
 
-Invalid combinations throw at construction rather than failing mid-run: no provider, no model, `forceToolUse` without `tools`, or `tools` on a provider whose `capabilities().toolCalling` is false.
+Invalid combinations throw at construction rather than failing mid-run: no provider, no model, `forceToolUse` without `tools`, `tools` on a provider whose `capabilities().toolCalling` is false, `needsApproval` or `approve` without `tools`, a negative `tokenBudget`, or a client tool that has no name, repeats a name, or shares a name with a tool in `tools`.
+
+Some models reject a forced tool choice and get `auto` instead (see the provider's docs), so on them `forceToolUse` does not guarantee the first tool call; name the tool in the system prompt as well.
 
 ### State
 
@@ -66,6 +77,25 @@ seedState("summarise this", ["You are terse.", "Never speculate."]);
 ```
 
 System prompts are prepended in order; empty strings are skipped.
+
+The loop fills in more optional fields as it runs:
+
+```ts
+interface State {
+  // ...the four above, plus:
+  usage?: Usage;                        // tokens the run's model calls reported
+  stoppedAtBudget?: boolean;            // the loop stopped at tokenBudget
+  compactions?: number;                 // how often `compact` shortened the conversation
+  approvals?: Record<string, Approval>; // decisions on tool calls, by call ID
+}
+
+interface Approval {
+  approved: boolean;
+  reason?: string;   // passed on to the model with a denial
+}
+
+pendingToolCalls(state); // the latest turn's tool calls that no result answers yet
+```
 
 `State` also has two optional fields, `inputGuarded` and `inputGuardedDigest`, used by input guards to remember how much of the conversation has been vetted; leave them out when you build a state yourself, and carry them over with the rest of a state you reuse. Trimming or reordering `messages` between invocations is detected, and every user message still present is vetted again.
 
@@ -93,6 +123,106 @@ try {
   }
 }
 ```
+
+### Keep long conversations inside the context window
+
+Set `compact` to shorten the conversation before each model call. [`@galdor/core/compact`](compact.md) provides two compactors: `window(n)` keeps the system messages and the last `n` messages, and `summarize` replaces older turns with a model-written summary once the conversation passes a token threshold. The shortened conversation replaces `state.messages`, and `state.compactions` counts how often it happened.
+
+```ts
+import { summarize } from "@galdor/core/compact";
+
+const react = newReAct({
+  provider,
+  model: "claude-sonnet-5-5",
+  tools,
+  compact: summarize({ provider, model: "claude-haiku-5-5", threshold: 150_000 }),
+});
+```
+
+A compactor that throws fails the run with an error that starts with `agent: compact:`.
+
+### Cap what a run spends
+
+`state.usage` totals the tokens the run's model calls reported, across invocations when you carry the state over. Set `tokenBudget` to stop the loop before a model call once the total (input plus output) reaches the budget. The returned state has `stoppedAtBudget` set; `run` throws `TokenBudgetError` instead, with the last text the model produced on its `finalText`. A single call can go past the budget, so leave room for one.
+
+```ts
+import { run, TokenBudgetError } from "@galdor/core/agent";
+
+try {
+  await run({ provider, model, tools, tokenBudget: 200_000 }, task);
+} catch (err) {
+  if (err instanceof TokenBudgetError) console.log("partial:", err.finalText);
+}
+```
+
+### Approve tool calls before they run
+
+`needsApproval` picks the tool calls a person must approve. There are two ways to collect the decision.
+
+When a person can answer right away, as in a terminal, set `approve`. The loop asks it for each selected call and waits. With `approve` and no `needsApproval`, every call is asked about. Throwing from `approve` fails the run.
+
+```ts
+const react = newReAct({
+  provider,
+  model,
+  tools,
+  needsApproval: (call) => call.name === "send_email",
+  approve: async (call) => ({
+    approved: await askOnTerminal(`Run ${call.name} with ${JSON.stringify(call.arguments)}?`),
+    reason: "declined at the terminal",
+  }),
+});
+```
+
+When the answer comes later, from a UI or a chat message, leave `approve` unset. The run pauses before running tools and throws the graph's `InterruptedError`, whose `state` is the paused `State`. Read the waiting calls with `pendingToolCalls`, record a decision for each in `approvals`, keyed by call ID, and continue. With a checkpointer, continue through `resume` with `overrideState`. Without one, invoke again with the paused state: the pending calls run without another model call.
+
+```ts
+import { InterruptedError } from "@galdor/core/graph";
+import { pendingToolCalls, type State } from "@galdor/core/agent";
+
+let state = seedState(task);
+try {
+  state = await react.invoke(state);
+} catch (err) {
+  if (!(err instanceof InterruptedError)) throw err;
+  const paused = err.state as State;
+  const approvals: State["approvals"] = {};
+  for (const call of pendingToolCalls(paused)) {
+    approvals[call.id] = { approved: await reviewer.approves(call) };
+  }
+  state = await react.invoke({ ...paused, approvals });
+}
+```
+
+A denied call does not run. The model receives a tool result that says it was denied, with the reason when there is one. Resuming through a checkpointer without a decision for every waiting call fails with `ApprovalPendingError` (on the `cause` of the `NodeError` the run throws); invoking again without one just pauses again. See [Human in the loop](../patterns/human-in-the-loop.md) for the checkpointed flow.
+
+### Tools the caller runs
+
+`clientTools` declares tools, as plain `ToolDef`s, that the model can call but that run outside the agent, for example in a browser. They are offered to the model next to `tools`. When the model calls one, the loop first runs its other calls from `tools`, then stops. The calls left are `pendingToolCalls(state)`. Append a tool-result message for each and invoke again with the state. `run` throws `ClientToolCallsError` in that case, with the calls on its `calls` field.
+
+```ts
+import { toolResultMessage } from "@galdor/core/schema";
+
+const react = newReAct({
+  provider,
+  model,
+  tools,
+  clientTools: [{ name: "confirm", description: "ask the user to confirm", schema: { type: "object" } }],
+});
+let state = await react.invoke(seedState(task));
+const results = await Promise.all(pendingToolCalls(state).map(async (c) => toolResultMessage(c.id, await ui.run(c))));
+state = await react.invoke({ ...state, messages: [...state.messages, ...results] });
+```
+
+### Stream the model's reply
+
+Set `onStream` to stream each model call, when the provider's `capabilities().streaming` is true, and receive every provider `Event` as it arrives: text deltas, tool-call deltas, start and stop. The reply is assembled from the events afterwards, so `outputGuards` vet it only after its text has been passed on. With a provider that does not stream, `onStream` is not called and the loop uses `generate`.
+
+```ts
+await run({ provider, model, onStream: (ev) => ev.contentDelta && process.stdout.write(ev.contentDelta) }, task);
+```
+
+This is different from `react.stream()`, which yields graph events (node starts and ends) rather than model tokens.
 
 ## Plan and execute
 
@@ -180,4 +310,7 @@ for await (const ev of react.stream(seedState(q))) {
 - **`maxIterations: 0` means "use the default", not "don't iterate".** Any non-positive value falls back — 10 for ReAct, 8 for plan-and-execute. ReAct rejects negatives outright; the others quietly coerce.
 - **`maxSteps` is a separate ceiling.** Each constructor derives it from `maxIterations` (`maxIterations * 3 + 4` for ReAct) as a backstop against a graph that won't terminate. Override it per call through `RunOptions` if a run legitimately needs more hops.
 - **`finalText` can be set even when the cap was hit.** Check `stoppedAtIterationCap` before treating it as a complete answer.
+- **Tokens spent compacting are not in `state.usage`.** Count them with the `onUsage` option of `summarize`.
+- **A paused run must be continued with its state.** After an approval pause, invoking with a fresh conversation starts over. Keep the paused state, or use a checkpointer.
+- **`run` throws for every early stop.** `MaxIterationsError`, `TokenBudgetError` and `ClientToolCallsError` each carry the last `finalText`; drive the runnable directly when you need the whole state.
 - **A tool that throws doesn't stop the agent.** The failure becomes a tool result the model reads and reacts to. If a failure should abort the run, throw from a hook or check the results yourself.

@@ -8,7 +8,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { collectStream, RateLimitError, UnsupportedError } from "@galdor/core/provider";
-import { messageText } from "@galdor/core/schema";
+import { ContentType, messageText } from "@galdor/core/schema";
 import { newBedrock } from "./index.ts";
 
 let server: { stop(): void; url: string } | undefined;
@@ -207,6 +207,31 @@ describe("BedrockProvider.stream", () => {
     expect(resp.stopReason).toBe("end_turn");
     expect(resp.usage.outputTokens).toBe(2);
     expect(resp.model).toBe(MODEL);
+  });
+
+  test("keeps each reasoning block with its own signature, and redacted blocks, in order", async () => {
+    const reasoning = (idx: number, rc: Record<string, string>) =>
+      encodeFrame("contentBlockDelta", { contentBlockIndex: idx, delta: { reasoningContent: rc } });
+    const frames = concatAll([
+      encodeFrame("messageStart", { role: "assistant" }),
+      reasoning(0, { text: "first" }),
+      reasoning(0, { signature: "sig-a" }),
+      reasoning(1, { signature: "sig-b" }),
+      reasoning(2, { redactedContent: Buffer.from([9]).toString("base64") }),
+      encodeFrame("contentBlockDelta", { contentBlockIndex: 3, delta: { text: "answer" } }),
+      encodeFrame("messageStop", { stopReason: "end_turn" }),
+    ]);
+
+    const url = serve(() => new Response(frames, { headers: { "content-type": "application/vnd.amazon.eventstream" } }));
+    const p = newBedrock({ ...CREDS, baseURL: url });
+    const resp = await collectStream(p.stream({ model: MODEL, messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }));
+
+    expect(resp.message.content).toEqual([
+      { type: ContentType.Thinking, text: "first", signature: "sig-a" },
+      { type: ContentType.Thinking, text: "", signature: "sig-b" },
+      { type: ContentType.RedactedThinking, signature: Buffer.from([9]).toString("base64") },
+      { type: ContentType.Text, text: "answer" },
+    ]);
   });
 
   test("classifies a camelCase mid-stream exception type to its typed error", async () => {

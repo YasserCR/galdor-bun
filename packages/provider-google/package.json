@@ -1,6 +1,6 @@
 {
   "name": "@galdor/provider-google",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "description": "Google (Gemini / Generative Language API) provider adapter for galdor-bun.",
   "author": {

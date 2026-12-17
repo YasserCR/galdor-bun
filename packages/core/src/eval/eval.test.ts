@@ -3,7 +3,8 @@ import { unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { messageText, Role } from "../schema/index.ts";
+import type { Capabilities, Event, Provider, Request, Response } from "../provider/index.ts";
+import { ContentType, messageText, Role } from "../schema/index.ts";
 import { TestProvider } from "../testprovider/index.ts";
 import {
   type Case,
@@ -617,5 +618,77 @@ describe("report", () => {
       sink += s;
     });
     expect(sink).toBe(json);
+  });
+});
+
+/**
+ * Answers like a reasoning model whose output cap ran out while it was
+ * thinking: no text, stop reason max_tokens. It keeps the cap it was given.
+ */
+class TruncatingJudge implements Provider {
+  maxTokens = 0;
+  /** Text written before the cap cut the reply off; none by default. */
+  constructor(readonly text = "") {}
+  name() {
+    return "truncating";
+  }
+  capabilities(): Capabilities {
+    return {
+      streaming: false,
+      toolCalling: false,
+      structuredOutput: false,
+      promptCaching: false,
+      visionInput: false,
+      reasoning: true,
+      maxContextTokens: 0,
+    };
+  }
+  async generate(req: Request): Promise<Response> {
+    this.maxTokens = req.maxTokens ?? 0;
+    return {
+      message: {
+        role: Role.Assistant,
+        content: [
+          { type: ContentType.Thinking, text: "Let me think" },
+          ...(this.text ? [{ type: ContentType.Text, text: this.text }] : []),
+        ],
+      },
+      stopReason: "max_tokens",
+      usage: { inputTokens: 1, outputTokens: 2048, cacheCreationTokens: 0, cacheReadTokens: 0 },
+      model: "x",
+    };
+  }
+  async *stream(): AsyncIterable<Event> {
+    throw new Error("not used");
+  }
+}
+
+describe("llmJudge — truncated reply", () => {
+  test("a judge out of tokens is a scorer error naming maxTokens", async () => {
+    const p = new TruncatingJudge();
+    const err = await llmJudge({ provider: p, model: "x" })
+      .score(mkCase({ input: "q" }), "a")
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(EvalError);
+    expect((err as Error).message).toContain("maxTokens");
+    expect(p.maxTokens).toBe(2048);
+  });
+});
+
+describe("llmJudge — reply cut off after some text", () => {
+  test("no score before the cut is a scorer error naming maxTokens", async () => {
+    const err = await llmJudge({ provider: new TruncatingJudge("The answer covers the main points but"), model: "x" })
+      .score(mkCase({ input: "q" }), "a")
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(EvalError);
+    expect((err as Error).message).toContain("maxTokens");
+  });
+
+  test("a score given before the cut still counts", async () => {
+    const got = await llmJudge({ provider: new TruncatingJudge("Reasoning first. Score: 80"), model: "x" }).score(
+      mkCase({ input: "q" }),
+      "a",
+    );
+    expect(got.value).toBe(0.8);
   });
 });
