@@ -1,5 +1,7 @@
 ---
-okf_version: "0.1"
+okf_version: "0.3"
+title: Acme subscriptions
+description: Warehouse tables and revenue metrics for the subscription business.
 ---
 
 # Tables

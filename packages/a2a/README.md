@@ -1,16 +1,19 @@
 # @galdor/a2a
 
-A [Google Agent-to-Agent](https://github.com/google/A2A) (A2A) protocol client
-and server for [galdor](https://github.com/YasserCR/galdor-bun) — JSON-RPC 2.0
-over HTTP. Publish a galdor agent so other agents can call it, or drive a remote
+An [Agent2Agent](https://a2a-protocol.org) (A2A) protocol 1.0 client and server
+for [galdor](https://github.com/YasserCR/galdor-bun), over the JSON-RPC
+binding. Publish a galdor agent so other agents can call it, or drive a remote
 A2A agent as a client.
 
-Serves the Agent Card at `/.well-known/agent.json`, implements `tasks/send` and
-`tasks/get`, the six spec `TaskState`s, task history/artifacts/sessions, and an
-SSRF guard on the client (same-host redirects only, bounded body, configurable
-deadline).
+The server publishes the Agent Card at `/.well-known/agent-card.json` and
+answers `SendMessage`, `SendStreamingMessage`, `SubscribeToTask`, `GetTask`,
+`ListTasks`, `CancelTask` and `GetExtendedAgentCard`, with streaming over
+Server-Sent Events; it still answers the pre-1.0 `tasks/send` and `tasks/get`.
+The client has a method per operation, streams as async iterables, and an SSRF
+guard (same-host redirects only, bounded bodies, a configurable deadline).
+Both sides can carry a W3C trace across the call.
 
-**[Documentation](https://github.com/YasserCR/galdor-bun/blob/main/docs/README.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
+**[Documentation](https://github.com/YasserCR/galdor-bun/blob/main/docs/concepts/a2a.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
 
 ## Install
 
@@ -21,36 +24,41 @@ bun add @galdor/a2a   # or: npm install @galdor/a2a
 ## Server
 
 ```ts
-import { newServer, handlerFunc, agentText, type AgentCard } from "@galdor/a2a";
+import { addArtifact, listen, messageText, newServer, setStatus, TaskState, textPart, type AgentCard } from "@galdor/a2a";
 
 const card: AgentCard = {
   name: "greeter",
   description: "Greets people.",
-  url: "http://localhost:4000",
   version: "1.0.0",
-  capabilities: {},
-  skills: [],
+  supportedInterfaces: [{ url: "http://localhost:4000", protocolBinding: "JSONRPC", protocolVersion: "1.0" }],
+  capabilities: { streaming: true },
+  skills: [{ id: "greet", name: "Greet", description: "Says hello", tags: ["demo"] }],
 };
 
-const server = newServer(card, handlerFunc(async (task) => {
-  const name = task.message.parts.map((p) => p.text ?? "").join(" ");
-  return agentText(`Hello, ${name}!`);
-}));
+const server = newServer(card, async (task) => {
+  const name = messageText(task.history!.at(-1)!);
+  addArtifact(task, { name: "greeting", parts: [textPart(`Hello, ${name}!`)] });
+  setStatus(task, TaskState.Completed);
+});
 
-Bun.serve({ port: 4000, fetch: server.fetch }); // Node: pass server.fetch to your HTTP layer
+await listen(server, { port: 4000 }); // Bun.serve under Bun, node:http under Node
+// or: Bun.serve({ port: 4000, fetch: server.fetch });
 ```
 
 ## Client
 
 ```ts
-import { Client, userText } from "@galdor/a2a";
+import { artifactText, Client, userText } from "@galdor/a2a";
 
-const client = new Client("http://localhost:4000");
-// const client = new Client(url, { timeoutMs: 0, fetch: customFetch }); // optional
+const card = await new Client("http://localhost:4000").fetchAgentCard();
+const client = Client.fromCard(card);
 
-const card = await client.fetchAgentCard();
 const task = await client.sendTask(userText("Ada"));
-console.log(task.status.state, task.history?.at(-1)?.parts);
+console.log(task.status.state, task.artifacts?.map(artifactText));
+
+for await (const ev of client.sendStreamingMessage({ message: userText("Grace") })) {
+  if (ev.artifactUpdate) console.log(artifactText(ev.artifactUpdate.artifact));
+}
 ```
 
 ## License

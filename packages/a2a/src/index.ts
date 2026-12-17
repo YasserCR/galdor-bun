@@ -1,52 +1,126 @@
 /**
- * @galdor/a2a — Agent-to-Agent (A2A) protocol over JSON-RPC 2.0 and HTTP.
+ * @galdor/a2a — the Agent2Agent (A2A) protocol, version 1.0, over its
+ * JSON-RPC binding.
  *
  * Expose an agent over HTTP with {@link newServer}, which returns a
- * Bun.serve-compatible fetch handler, and call a remote agent with
- * {@link Client}. Shared wire types, constants and helpers live alongside.
+ * Bun.serve-compatible fetch handler ({@link listen} serves it under Bun or
+ * Node), and call a remote agent with {@link Client}. Shared wire types,
+ * constants and helpers live alongside. The server also answers the pre-1.0
+ * `tasks/send` and `tasks/get`, so older clients keep working.
  */
 
-export type { SendOptions } from "./client.ts";
+export type { CallOptions, ClientOptions, FetchLike, SendOptions } from "./client.ts";
 export { Client } from "./client.ts";
+export type { Listener, ListenOptions } from "./listen.ts";
+export { listen } from "./listen.ts";
 export type { Handler, HandlerFn } from "./server.ts";
 export { handlerFunc, newServer, Server } from "./server.ts";
+export type { Tracer } from "./tracing.ts";
 export type {
   AgentCapabilities,
   AgentCard,
+  AgentCardSignature,
+  AgentExtension,
+  AgentInterface,
   AgentProvider,
   AgentSkill,
+  APIKeySecurityScheme,
   Artifact,
+  AuthenticationInfo,
+  AuthorizationCodeOAuthFlow,
+  CancelTaskRequest,
+  ClientCredentialsOAuthFlow,
+  DeviceCodeOAuthFlow,
+  GetTaskPushNotificationConfigRequest,
+  GetTaskRequest,
+  HTTPAuthSecurityScheme,
+  ListTaskPushNotificationConfigsRequest,
+  ListTaskPushNotificationConfigsResponse,
+  ListTasksRequest,
+  ListTasksResponse,
+  Message,
+  MutualTLSSecurityScheme,
+  OAuth2SecurityScheme,
+  OAuthFlows,
+  OpenIDConnectSecurityScheme,
   Part,
-  Role,
+  PartKind,
   RPCErrorObject,
   RPCId,
   RPCRequest,
   RPCResponse,
+  SecurityRequirement,
+  SecurityScheme,
+  SendMessageConfiguration,
+  SendMessageRequest,
+  SendMessageResponse,
+  StreamResponse,
+  StringList,
+  SubscribeToTaskRequest,
   Task,
+  TaskArtifactUpdateEvent,
   TaskMessage,
-  TaskState,
+  TaskPushNotificationConfig,
   TaskStatus,
+  TaskStatusUpdateEvent,
   TasksGetParams,
   TasksSendParams,
 } from "./types.ts";
 export {
   A2AError,
   AGENT_CARD_PATH,
+  addArtifact,
   agentText,
+  appendArtifact,
   appendMessage,
+  artifactText,
+  BINDING_GRPC,
+  BINDING_HTTP_JSON,
+  BINDING_JSONRPC,
+  cardInterface,
+  dataPart,
+  ERR_CONTENT_TYPE_NOT_SUPPORTED,
+  ERR_EXTENDED_AGENT_CARD_NOT_CONFIGURED,
+  ERR_EXTENSION_SUPPORT_REQUIRED,
   ERR_INTERNAL_ERROR,
+  ERR_INVALID_AGENT_RESPONSE,
   ERR_INVALID_PARAMS,
   ERR_INVALID_REQUEST,
   ERR_INVALID_TASK_STATE,
   ERR_METHOD_NOT_FOUND,
   ERR_PARSE_ERROR,
+  ERR_PUSH_NOTIFICATION_NOT_SUPPORTED,
+  ERR_TASK_NOT_CANCELABLE,
   ERR_TASK_NOT_FOUND,
+  ERR_UNSUPPORTED_OPERATION,
+  ERR_VERSION_NOT_SUPPORTED,
+  filePart,
+  HEADER_EXTENSIONS,
+  HEADER_VERSION,
+  isInterruptedState,
   isTerminalState,
+  METHOD_CANCEL_TASK,
+  METHOD_CREATE_PUSH_CONFIG,
+  METHOD_DELETE_PUSH_CONFIG,
+  METHOD_GET_EXTENDED_AGENT_CARD,
+  METHOD_GET_PUSH_CONFIG,
+  METHOD_GET_TASK,
+  METHOD_LIST_PUSH_CONFIGS,
+  METHOD_LIST_TASKS,
+  METHOD_SEND_MESSAGE,
+  METHOD_SEND_STREAMING_MESSAGE,
+  METHOD_SUBSCRIBE_TO_TASK,
   METHOD_TASKS_GET,
   METHOD_TASKS_SEND,
   messageText,
   PROTOCOL_VERSION,
+  partBytes,
+  partKind,
+  Role,
   RPCError,
+  setStatus,
+  TaskState,
   textPart,
+  urlPart,
   userText,
 } from "./types.ts";

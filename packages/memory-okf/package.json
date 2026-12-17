@@ -2,7 +2,7 @@
   "name": "@galdor/memory-okf",
   "version": "0.7.0",
   "type": "module",
-  "description": "Open Knowledge Format (OKF) knowledge backend for galdor-bun: full OKF v0.1 — BM25 retrieval with a code-aware tokenizer, link graph, progressive-disclosure browsing, change logs, citations, validation and bundle writing, plus okf_search / okf_browse agent tools.",
+  "description": "Open Knowledge Format (OKF) knowledge backend for galdor-bun: OKF v0.3 — typed concepts with provenance, trust tiers, lifecycle and attested computations, BM25 retrieval with a code-aware tokenizer, link graph, progressive-disclosure browsing, change logs, citations, validation and format-preserving bundle writing, plus okf_search / okf_browse / okf_read agent tools.",
   "author": {
     "name": "Yasser Rosas",
     "email": "yassros16@gmail.com"

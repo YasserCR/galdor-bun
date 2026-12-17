@@ -18,7 +18,9 @@
  *      HashingEmbedder) into a vector store, and a HybridRetriever fuses the
  *      BM25 and dense rankings with RRF (k=60).
  *   4. The retrieved concepts are formatted into the prompt of a scripted
- *      provider, which "answers" from that context.
+ *      provider, which "answers" from that context. Each hit shows its status
+ *      and trust tier, read from the concept's OKF v0.3 lifecycle and
+ *      verification frontmatter.
  *
  * Note: BM25 scores are corpus-relative. On this small bundle a term shared by
  * most concepts (e.g. "mrr") scores near zero — its IDF is tiny — while a
@@ -34,7 +36,7 @@ import { join } from "node:path";
 import { HashingEmbedder, HybridRetriever, Retriever, type Searcher } from "@galdor/core/memory";
 import { messageText, userMessage } from "@galdor/core/schema";
 import { TestProvider } from "@galdor/core/testprovider";
-import { chunkConcepts, load, MetaConceptID, MetaTitle, newStore } from "@galdor/memory-okf";
+import { chunkConcepts, load, MetaConceptID, MetaStatus, MetaTitle, MetaTrust, MetaType, newStore } from "@galdor/memory-okf";
 import { openSqlite } from "@galdor/memory-sqlite";
 
 const argv = process.argv.slice(2);
@@ -79,7 +81,8 @@ if (mode === "bm25") {
 const hits = await source.retrieve({ text: question, k });
 console.log(`=== ${mode} · "${question}" ===`);
 for (const h of hits) {
-  console.log(`  ${h.score.toFixed(4)}  ${h.chunk.metadata?.[MetaConceptID]} — ${h.chunk.metadata?.[MetaTitle]}`);
+  const m = h.chunk.metadata ?? {};
+  console.log(`  ${h.score.toFixed(4)}  ${m[MetaConceptID]} (${m[MetaType]}, ${m[MetaStatus]}, ${m[MetaTrust]}) — ${m[MetaTitle]}`);
 }
 console.log();
 

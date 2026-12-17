@@ -33,6 +33,13 @@ One page per idea. Each covers what it's for, the API you'll actually type, and 
 
 - [Council](concepts/council.md) — supervisor and swarm multi-agent patterns.
 - [Guardrail](concepts/guardrail.md) — input and output guards, deterministic and LLM-as-judge.
+- [Temporal agent](concepts/temporal.md) — run an agent as a durable Temporal workflow: activities, approvals as updates, continue-as-new.
+
+**Protocols**
+
+- [MCP](concepts/mcp.md) — consume a remote MCP server's tools, or serve a registry to MCP clients; stdio and Streamable HTTP.
+- [A2A](concepts/a2a.md) — call other agents and serve yours over the Agent2Agent protocol 1.0, with trace propagation.
+- [AG-UI](concepts/agui.md) — serve an agent to AG-UI front ends over server-sent events, with frontend tools and approvals.
 
 **Knowing it works**
 

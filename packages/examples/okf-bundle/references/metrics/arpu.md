@@ -3,7 +3,8 @@ type: Metric
 title: ARPU (Average Revenue Per User)
 description: Average revenue per active user over a period.
 tags: [metric, revenue, arpu]
-timestamp: '2026-06-04T10:02:00Z'
+status: draft
+generated: { by: metrics_agent/2.0, at: "2026-06-04T10:02:00Z" }
 ---
 
 # Definition

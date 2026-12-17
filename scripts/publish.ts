@@ -49,6 +49,8 @@ const PUBLISH_ORDER = [
   "providerset",
   "mcp",
   "a2a",
+  "agui",
+  "temporalagent",
   "dashboard",
 ];
 

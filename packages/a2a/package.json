@@ -2,7 +2,7 @@
   "name": "@galdor/a2a",
   "version": "0.7.0",
   "type": "module",
-  "description": "galdor-bun a2a: Google Agent-to-Agent (A2A) protocol — JSON-RPC 2.0 over HTTP client + server.",
+  "description": "galdor-bun a2a: Google Agent-to-Agent (A2A) protocol \u2014 JSON-RPC 2.0 over HTTP client + server.",
   "author": {
     "name": "Yasser Rosas",
     "email": "yassros16@gmail.com"
@@ -31,6 +31,8 @@
     "bun": ">=1.3"
   },
   "dependencies": {
-    "@galdor/core": "workspace:*"
+    "@galdor/core": "workspace:*",
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/core": "^2.0.0"
   }
 }

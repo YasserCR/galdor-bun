@@ -86,6 +86,110 @@ hygiene (docs, build metadata).
 - **`ReasoningEffort` gains `"xhigh"` and `"max"`**, accepted by recent Claude
   and OpenAI reasoning models.
 
+- **`@galdor/mcp`: MCP 2026-07-28, the stateless revision.** Every request
+  carries its protocol version, client identity and capabilities in `_meta`,
+  with no handshake. The server answers `server/discover`, puts `resultType`
+  and its identity on every result and `ttlMs` and `cacheScope` on lists, and
+  rejects an unsupported version with `-32022` and the versions it supports.
+  It keeps serving clients of the handshake-based revisions (2024-11-05
+  through 2025-11-25) through `initialize`, now with `ping`.
+  `Client.initialize` probes with `server/discover` and falls back to
+  `initialize` against an older server. Also new:
+  - Tool descriptions carry `title`, `annotations`, `outputSchema` and
+    `icons`; `Server.describeTool` fills them in, and a tool with an output
+    schema returns `structuredContent`. `Server.instructions` and
+    `Server.toolsTtlMs` set the guidance and the tool-list cache hint.
+  - `Client.callToolResult` returns the whole result (`ToolResult`): text,
+    image, audio and resource content, structured content and `isError`.
+    `Client.serverCapabilities` and `Client.instructions` report what the
+    server advertised. `listTools` follows pagination cursors.
+  - Aborting a call's signal cancels it on the server:
+    `notifications/cancelled` over stdio, closing the request over
+    Streamable HTTP. The server aborts the signal the tool runs under, on Bun
+    and on Node.
+  - Streamable HTTP sends and validates the `MCP-Protocol-Version`,
+    `Mcp-Method`, `Mcp-Name` and `Mcp-Param-{Name}` headers (a mismatch is a
+    400 with `-32020`), and answers an unknown method with 404. Any number of
+    clients can share the server endpoint, reusing each other's request ids.
+  - `InputRequiredError`, `LegacyProtocolVersion`, the `Implementation` type,
+    `toolDisplayName`, and the error codes `ErrCodeHeaderMismatch`,
+    `ErrCodeMissingClientCapability` and `ErrCodeUnsupportedVersion`.
+- **`@galdor/a2a`: Agent2Agent protocol 1.0.** The server publishes the card at
+  `/.well-known/agent-card.json` with `supportedInterfaces`, cached for five
+  minutes behind an `ETag`, with defaults for the fields 1.0 requires. It
+  answers `SendMessage` (with `returnImmediately`), `GetTask`, `ListTasks`
+  (context, state and time filters, page tokens), `CancelTask`, which aborts
+  the handler's signal, and `GetExtendedAgentCard`. With
+  `capabilities.streaming` it also answers `SendStreamingMessage` and
+  `SubscribeToTask` as Server-Sent Events; `setStatus`, `addArtifact` and
+  `appendArtifact` send a handler's changes as they happen. Requests must
+  declare `A2A-Version: 1.0` (`-32009` otherwise) and every required extension
+  (`-32008`). Errors carry `google.rpc.ErrorInfo` or `BadRequest` details.
+  Parts hold text, raw bytes, a URL or JSON data (`textPart`, `filePart`,
+  `urlPart`, `dataPart`, `partKind`). `server.close()` stops handlers and
+  streams, and `listen` serves the agent with `Bun.serve` under Bun and
+  `node:http` under Node.
+- **`@galdor/a2a`: a client method per operation.** `sendMessage`;
+  `sendStreamingMessage` and `subscribeToTask` as async iterables;
+  `listTasks`, `cancelTask`, `getExtendedAgentCard` and the push-configuration
+  methods. `Client.fromCard` picks the card's JSON-RPC interface and tenant,
+  and the `tenant`, `extensions` and per-call `signal` and `ctx` options are
+  new. `RPCError.reason` is the error's `ErrorInfo` reason.
+- **`@galdor/a2a`: trace propagation across agents.** A client with `tracer`
+  runs each call in a client span and sends its trace context in the W3C
+  `traceparent` header. A server with `tracer` continues that trace in a server
+  span that the handler's `RunContext` carries, so the remote agent's spans
+  join the caller's trace. Both are off unless set.
+- **`@galdor/memory-okf`: Open Knowledge Format v0.3.** `loadBundle` returns
+  typed concepts (`bundle.all`, `bundle.lookup`): sources with their
+  credibility signals and a usage window, `generated` and `verified`, `status`,
+  `superseded_by` and `stale_after`, and the Attested Computation contract
+  (`runtime`, `parameters`, `computation`, `executor`, `attester`). Keys the
+  format does not define are kept as extensions at every level. `trust()`,
+  `current()` and `stale()` report the trust tier, lifecycle and freshness;
+  `bundle.computation` and `bundle.attestable` locate and check an attested
+  computation. Footnote citations are joined to `sources`. The root
+  `index.md` exposes `title`, `description`, `license` and extension keys.
+- **`@galdor/memory-okf`: the `okf_read` tool.** `newReadTool(bundle)` reads one
+  concept in full: its body, status, trust tier and replacement, and the
+  concepts it links to and is linked from. Bodies over 64 KiB are cut and
+  marked `truncated`. Register it next to `okf_search` or `okf_browse`.
+- **`@galdor/memory-okf`: retrieval by lifecycle and trust.** `FilterCurrent`,
+  `FilterMinTrust` and `FilterFresh` filter the store (`OkfStore.now` is the
+  clock). `okf_search` takes `current_only`, `min_trust` and `fresh_only`, and
+  each hit reports its `status`, `trust`, `stale_after` and `superseded_by`;
+  `okf_browse` reports each concept's status.
+- **`@galdor/memory-okf`: format-preserving writes and coded findings.**
+  `marshalConcept` keeps a concept's frontmatter as written and rewrites only
+  the keys that changed, so an untouched concept is written back byte for
+  byte; `writeBundle` keeps the root `index.md` frontmatter the same way.
+  `validate` follows the v0.3 conformance rules, and each `Problem` carries
+  the reference validator's `code` and a `line`. `"info"` is a new severity,
+  `validateAt(now)` fixes the clock, and `formatProblem` renders a finding.
+- **`@galdor/agui`: serve an agent over AG-UI 1.0.** `newHandler` returns a
+  fetch handler that runs a ReAct agent for each posted `RunAgentInput` and
+  streams the run back as server-sent events: text and tool-call arguments as
+  they are generated, server tool results as `TOOL_CALL_RESULT`, and token
+  usage on `RUN_FINISHED`. Tools the client sends are offered to the model and
+  left for the client, which the run reports in `pendingToolCallIds`; calls
+  that need approval end the run with an `interrupt` outcome that the client
+  answers through `resume`. Tools read the client's `state` and
+  `forwardedProps` with `inputFromContext`. It mounts on `Bun.serve`, and on
+  `node:http` through `nodeListener`; a client that disconnects stops the run.
+- **`@galdor/temporalagent`: run an agent as a durable Temporal workflow.** The
+  ReAct loop runs as a Temporal workflow, and every model call and tool call
+  is an activity on a worker, where the provider, its credentials and the
+  tools stay. Tool approvals arrive as the `galdor.approve` update, whose
+  validator rejects a call id that is not waiting; the `galdor.state` query
+  returns the conversation, usage and the calls waiting for a decision.
+  Failures a retry cannot fix (bad credentials, invalid requests, a full
+  context window, a reply an output guard blocked) are non-retryable failures
+  of type `galdor.ModelError` or `galdor.Blocked`. Model calls heartbeat, and
+  the run continues as new when the server suggests it. `workerOptions` wires
+  the workflow and activities into a worker, and `defineAgentWorkflow` sets
+  activity options from a workflows module of your own. Built on the Temporal
+  TypeScript SDK 1.28: supported on Node, experimental on Bun 1.4 or later.
+
 ### Changed
 
 - **Breaking for trace queries: telemetry follows the OpenTelemetry GenAI
@@ -160,6 +264,72 @@ hygiene (docs, build metadata).
   `gemini-3.8-flash` and `gemini-3.5-flash-lite`; the OpenAI docs use
   `gpt-4.1-mini`.
 
+- **`@galdor/mcp` speaks MCP 2026-07-28 by default.** `ProtocolVersion` is
+  now `"2026-07-28"` and `supportedProtocolVersions` lists every revision,
+  newest first; requests carry `_meta` unless `initialize` fell back to the
+  handshake with an older server. A call to a tool the server does not have is
+  answered with `-32602` instead of `-32601`. `ClientInfo` and `ServerInfo`
+  are aliases of the new `Implementation` type, which adds `title`,
+  `description`, `websiteUrl` and `icons`. The Streamable HTTP server no
+  longer rejects two in-flight requests with the same id with 409: both are
+  served.
+- **`@galdor/mcp`: a tool reply that is JSON stays JSON.** A tool from
+  `Client.asRegistry` returned its reply as `{ text: "..." }`, even when the
+  text was a JSON object, as galdor's own server sends it. It now returns the
+  tool's structured content when there is any, the text parsed when it is one
+  JSON object or array, and any other text still wrapped. A reply marked
+  `isError` is thrown as a `ToolCallError`.
+- **`@galdor/a2a` speaks A2A 1.0.** `PROTOCOL_VERSION` is `"1.0"`, and states
+  and roles take the 1.0 values (`TaskState.Completed` is
+  `"TASK_STATE_COMPLETED"`, `Role.User` is `"ROLE_USER"`). The agent assigns
+  the ids of new tasks: an unknown `taskId` gets `-32001`, a message to a
+  finished task `-32004`, and another context id than its task's `-32602`;
+  `-32002` now means a task that cannot be canceled. A handler that throws
+  fails its task instead of breaking the response, and the handler receives a
+  third argument, its `RunContext`. The client speaks only 1.0, so upgrade
+  servers first: the server still answers `tasks/send` and `tasks/get` in the
+  earlier format and serves the card at `/.well-known/agent.json`.
+- **`@galdor/memory-okf` implements OKF v0.3.** Bundles are read, written and
+  validated by the v0.3 rules:
+  - Frontmatter is parsed as YAML, so nested mappings and lists are read, and
+    a block that does not parse or repeats a key is reported instead of
+    half-read.
+  - A `.md` file without frontmatter or without `type` is not a concept: it is
+    listed in `bundle.skipped`. Other files are listed in `bundle.assets`,
+    dot-paths are ignored, and symbolic links out of the bundle root are not
+    followed.
+  - Links and path fields resolve from the file's directory unless they start
+    with `/`; path fields that name a concept (`resource`,
+    `sources[].resource`, `computation`, `executor.resource`,
+    `attester.resource`, `superseded_by`) are graph edges. Bundles that declare
+    `okf_version` 0.2 or earlier, or none, also resolve bare path fields from
+    the root.
+  - A scalar `tags` value is one tag. `MetaTags` and `MetaOutlinks` are joined
+    with `ListSep` (a newline); split them with `splitList`.
+  - `since` and `until` compare instants on `generated.at` (or a legacy
+    `timestamp`) and reject a bound that is not a timestamp.
+  - `Problem.where` is the file path (`metrics/mrr.md`), not the concept id. A
+    missing `type` or frontmatter block is a warning, since the file is not a
+    concept.
+  - `marshal` returns `undefined` for a document without a type.
+
+### Deprecated
+
+- **`@galdor/mcp`: the HTTP+SSE transport** (`SSETransport`,
+  `SSEClientTransport`), deprecated by the specification. It remains for peers
+  that speak nothing newer.
+- **`@galdor/a2a`: the pre-1.0 names.** `TaskMessage` (use `Message`),
+  `Task.sessionId` and the `sessionId` send option (use `contextId`),
+  `Part.type` (use `partKind`), `AgentCard.url` (use `supportedInterfaces`),
+  `ERR_INVALID_TASK_STATE`, `METHOD_TASKS_SEND`, `METHOD_TASKS_GET`,
+  `TasksSendParams` and `TasksGetParams`.
+- **`@galdor/memory-okf`: the `Document` forms.** `bundle.concepts` (use
+  `bundle.all` or `bundle.documents()`), `bundle.concept` (use
+  `bundle.lookup`), `marshal` (use `marshalConcept`), `MetaTimestamp` (use
+  `MetaGeneratedAt`), `parseCitations` (use `parseLegacyCitations`),
+  `SUPPORTED_MAJOR` (use `SpecVersion`), and the frontmatter helpers
+  `splitFrontmatter`, `parseFrontmatter`, `asString` and `asList`.
+
 ### Fixed
 
 - **LLM judges work on models that think before they answer.** The eval and
@@ -211,6 +381,11 @@ hygiene (docs, build metadata).
   `0.0.0`.
 - **The `okf-rag` example runs on Node.** It used `import.meta.dir`, which only
   Bun defines; it now uses `import.meta.dirname`.
+- **`@galdor/mcp`: aborting a call over Streamable HTTP no longer leaves an
+  unhandled promise rejection.**
+- **`@galdor/memory-okf`: unterminated frontmatter is no longer read as
+  body.** A file whose `---` block never closes is reported (`E002`) and
+  skipped instead of loading as a concept.
 
 ## [0.6.0] - 2026-09-29
 

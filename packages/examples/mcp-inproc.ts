@@ -8,7 +8,8 @@
  * The Model Context Protocol carries tool discovery and tool calls over
  * JSON-RPC 2.0. Here both ends live in the same process: `inMemoryTransportPair`
  * gives us two connected transports with no real I/O. The server publishes a
- * tool registry; the client performs the initialize handshake, lists the
+ * tool registry; the client discovers the server (falling back to the
+ * initialize handshake with servers older than MCP 2026-07-28), lists the
  * server's tools, calls one, and prints the result.
  */
 
@@ -35,7 +36,7 @@ const serving = server.serve(serverTransport);
 const client = new Client(clientTransport, { info: { name: "demo-client", version: "1.0" } });
 
 try {
-  // 1. Handshake.
+  // 1. Discover the server.
   await client.initialize();
   console.log("=== initialized ===");
   console.log("server     :", client.serverInfo());

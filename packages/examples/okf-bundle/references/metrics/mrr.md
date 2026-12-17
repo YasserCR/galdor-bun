@@ -3,7 +3,10 @@ type: Metric
 title: MRR (Monthly Recurring Revenue)
 description: Monthly Recurring Revenue from active subscriptions.
 tags: [metric, revenue, recurring, mrr]
-timestamp: '2026-06-04T10:00:00Z'
+generated: { by: metrics_agent/2.0, at: "2026-06-04T10:00:00Z" }
+verified:
+  - { by: "human:dana", at: "2026-06-05T09:00:00Z" }
+stale_after: "2027-06-30T00:00:00Z"
 ---
 
 # Definition

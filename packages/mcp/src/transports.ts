@@ -10,11 +10,13 @@
  *     wiring a Client to a Server with no real I/O.
  *   - {@link StdioTransport} — newline-delimited JSON over Node `Readable` /
  *     `Writable` (what desktop clients speak to child-process servers).
- *   - {@link SSETransport} / {@link SSEClientTransport} — the HTTP+SSE transport
- *     from the 2024-11-05 spec (`GET /sse` + `POST /messages`).
  *   - {@link StreamableHTTPTransport} / {@link StreamableHTTPClientTransport} —
- *     the single-endpoint Streamable HTTP transport (`POST /`, session id on the
- *     `Mcp-Session-Id` header).
+ *     the single-endpoint Streamable HTTP transport (`POST /`), with the
+ *     `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-{Name}`
+ *     request headers.
+ *   - {@link SSETransport} / {@link SSEClientTransport} — the HTTP+SSE transport
+ *     of the 2024-11-05 revision (`GET /sse` + `POST /messages`), which the
+ *     specification deprecates, for peers that speak nothing newer.
  *
  * A clean close surfaces as `receive` resolving to `null`. Cancellation is
  * expressed with an optional `AbortSignal` threaded through `send`/`receive`.
@@ -23,7 +25,31 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Readable, Writable } from "node:stream";
-import type { RpcMessage } from "./jsonrpc.ts";
+import { decodeHeaderValue, encodeHeaderValue, type ParamHeader, paramHeaders, paramHeaderValue } from "./headers.ts";
+import {
+  isModernVersion,
+  isObject,
+  metaClientCapabilities,
+  metaProtocolVersion,
+  requestMeta,
+  requestVersion,
+  setLegacyVersionKey,
+} from "./internal.ts";
+import {
+  ErrCodeHeaderMismatch,
+  ErrCodeInvalidParams,
+  ErrCodeInvalidRequest,
+  ErrCodeMethodNotFound,
+  ErrCodeMissingClientCapability,
+  ErrCodeParseError,
+  ErrCodeUnsupportedVersion,
+  errorReply,
+  type JsonId,
+  MethodCancelled,
+  MethodInitialize,
+  MethodToolsCall,
+  MethodToolsList,
+} from "./jsonrpc.ts";
 
 /**
  * True when executing on Bun. The HTTP transports below use this to pick their
@@ -586,8 +612,14 @@ export function serveHttpNode(port: number, handler: FetchHandler): HttpServerHa
 
 /** Run `handler` for one Node request and pump its response back. */
 async function driveNodeRequest(nodeReq: IncomingMessage, nodeRes: ServerResponse, handler: FetchHandler): Promise<void> {
+  // A client that disconnects before the response is complete aborts the web
+  // Request's signal, as Bun.serve does, so a handler can stop waiting.
+  const disconnect = new AbortController();
+  nodeRes.once("close", () => {
+    if (!nodeRes.writableFinished) disconnect.abort(new Error("client disconnected"));
+  });
   try {
-    const res = await handler(await nodeRequestToWeb(nodeReq));
+    const res = await handler(await nodeRequestToWeb(nodeReq, disconnect.signal));
     await writeWebResponse(res, nodeReq, nodeRes);
   } catch (err) {
     if (!nodeRes.headersSent) nodeRes.writeHead(500);
@@ -596,7 +628,7 @@ async function driveNodeRequest(nodeReq: IncomingMessage, nodeRes: ServerRespons
 }
 
 /** Adapt a Node `IncomingMessage` into a web {@link Request}. */
-async function nodeRequestToWeb(nodeReq: IncomingMessage): Promise<Request> {
+async function nodeRequestToWeb(nodeReq: IncomingMessage, signal: AbortSignal): Promise<Request> {
   const host = nodeReq.headers.host ?? "localhost";
   const url = `http://${host}${nodeReq.url ?? "/"}`;
   const headers = new Headers();
@@ -606,7 +638,7 @@ async function nodeRequestToWeb(nodeReq: IncomingMessage): Promise<Request> {
     else headers.set(key, value);
   }
   const method = nodeReq.method ?? "GET";
-  const init: RequestInit = { method, headers };
+  const init: RequestInit = { method, headers, signal };
   if (method !== "GET" && method !== "HEAD") init.body = await readNodeBody(nodeReq);
   return new Request(url, init);
 }
@@ -663,8 +695,10 @@ interface SseSession {
 }
 
 /**
- * Runs a `Bun.serve` HTTP server speaking the MCP "HTTP+SSE" transport. Two
- * routes are mounted:
+ * Runs an HTTP server speaking the MCP "HTTP+SSE" transport of the 2024-11-05
+ * revision, for clients that speak nothing newer. The specification deprecates
+ * this transport: prefer {@link StreamableHTTPTransport} for new servers. It
+ * carries handshake-based clients only. Two routes are mounted:
  *   - `GET  /sse`      — clients open a Server-Sent Events stream. The first
  *     event is `endpoint`, whose data is the URL to POST requests to.
  *   - `POST /messages` — clients POST JSON-RPC requests (acknowledged 202); the
@@ -921,7 +955,10 @@ class EventStreamReader {
 
 /**
  * Dials a server speaking the HTTP+SSE transport (the 2024-11-05 revision of
- * the spec, as served by {@link SSETransport}). Opens the event stream at the
+ * the spec, as served by {@link SSETransport}). The specification deprecates
+ * this transport in favor of Streamable HTTP; use it only for a server that
+ * speaks nothing newer. {@link Client.initialize} falls back to the initialize
+ * handshake over it. Opens the event stream at the
  * URL it is given, learns the POST endpoint from the first `endpoint` event,
  * POSTs each outbound frame there, and queues inbound `message` events for
  * `receive`.
@@ -1084,25 +1121,114 @@ function raceAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
 // ── Streamable HTTP transport (server side) ──────────────────────────────────
 
 interface PendingHttp {
-  resolve: (reply: string) => void;
-  reject: (err: unknown) => void;
+  resolve: (reply: string | null) => void;
+}
+
+/** A JSON-RPC error body answered by the transport itself, with `status`. */
+function rpcErrorResponse(status: number, id: JsonId | undefined, code: number, message: string): Response {
+  return new Response(`${JSON.stringify(errorReply(id ?? null, code, message))}\n`, {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
 }
 
 /**
- * Runs a `Bun.serve` HTTP server speaking the MCP "Streamable HTTP" transport.
- * One endpoint is mounted:
- *   - `POST /` — clients POST JSON-RPC requests; the matching JSON-RPC response
- *     comes back as a single `application/json` body.
+ * Validates the headers of a stateless-revision request against its body.
+ * Returns the error code and message to answer with, or undefined when the
+ * request is valid.
+ */
+function checkHeaders(req: Request, msg: Record<string, unknown>, version: string): [number, string] | undefined {
+  const method = typeof msg.method === "string" ? msg.method : "";
+  const params = isObject(msg.params) ? msg.params : {};
+  const hv = req.headers.get("MCP-Protocol-Version") ?? "";
+  if (hv !== version) {
+    if (hv === "") return [ErrCodeHeaderMismatch, "Header mismatch: MCP-Protocol-Version header is required"];
+    return [
+      ErrCodeHeaderMismatch,
+      `Header mismatch: MCP-Protocol-Version header value ${JSON.stringify(hv)} does not match body value ${JSON.stringify(version)}`,
+    ];
+  }
+  const hm = req.headers.get("Mcp-Method") ?? "";
+  if (hm !== method) {
+    if (hm === "") return [ErrCodeHeaderMismatch, "Header mismatch: Mcp-Method header is required"];
+    return [
+      ErrCodeHeaderMismatch,
+      `Header mismatch: Mcp-Method header value ${JSON.stringify(hm)} does not match body value ${JSON.stringify(method)}`,
+    ];
+  }
+  let want: string;
+  switch (method) {
+    case MethodToolsCall:
+    case "prompts/get":
+      want = typeof params.name === "string" ? params.name : "";
+      break;
+    case "resources/read":
+      want = typeof params.uri === "string" ? params.uri : "";
+      break;
+    default:
+      return undefined;
+  }
+  const raw = req.headers.get("Mcp-Name") ?? "";
+  if (raw === "") return [ErrCodeHeaderMismatch, "Header mismatch: Mcp-Name header is required"];
+  let got: string;
+  try {
+    got = decodeHeaderValue(raw);
+  } catch {
+    return [ErrCodeHeaderMismatch, "Header mismatch: Mcp-Name header value is malformed"];
+  }
+  if (got !== want) {
+    return [
+      ErrCodeHeaderMismatch,
+      `Header mismatch: Mcp-Name header value ${JSON.stringify(got)} does not match body value ${JSON.stringify(want)}`,
+    ];
+  }
+  return undefined;
+}
+
+/** The HTTP status for a stateless-revision reply. */
+function statusFor(reply: Record<string, unknown>): number {
+  const err = reply.error;
+  if (!isObject(err)) return 200;
+  switch (err.code) {
+    case ErrCodeHeaderMismatch:
+    case ErrCodeMissingClientCapability:
+    case ErrCodeUnsupportedVersion:
+      return 400;
+    case ErrCodeMethodNotFound:
+      return 404;
+  }
+  return 200;
+}
+
+/**
+ * Runs an HTTP server (`Bun.serve` on Bun, `node:http` on Node) speaking the
+ * MCP Streamable HTTP transport on a single endpoint, `POST /`. Each request is
+ * its own POST and gets its JSON-RPC response as an `application/json` body.
  *
- * The session id rides on the `Mcp-Session-Id` header: assigned on the response
- * to `initialize` and echoed by the client on every subsequent request. Replies
- * are correlated to the waiting POST handler by JSON-RPC id, so overlapping
- * same-session requests can be in flight at once.
+ * A request of the stateless revision carries the `MCP-Protocol-Version`,
+ * `Mcp-Method` and (for `tools/call`) `Mcp-Name` headers, which must match the
+ * body; a mismatch is answered with 400 and an {@link ErrCodeHeaderMismatch}
+ * error. An unsupported protocol version is answered with 400, an unknown
+ * method with 404. `Mcp-Session-Id` is ignored for these requests.
+ *
+ * Clients of handshake-based revisions are served as before: the server
+ * assigns a session id on the response to `initialize`, and later requests must
+ * echo it in `Mcp-Session-Id`. `DELETE` ends that session. `GET` is answered
+ * with 405: the server pushes nothing outside a response.
+ *
+ * Any number of clients can use the transport at once, and they may reuse each
+ * other's JSON-RPC ids: the transport gives every request an id of its own on
+ * the way in and restores the client's on the way out. A client that
+ * disconnects before its response cancels the request.
+ *
+ * Requests whose `Origin` header is not a loopback origin are rejected with 403,
+ * as protection against DNS rebinding.
  */
 export class StreamableHTTPTransport implements Transport {
   readonly #server: HttpServerHandle;
   readonly #incoming = new FrameChannel();
   readonly #pending = new Map<string, PendingHttp>();
+  #seq = 0;
   #sessionID = "";
   #closed = false;
 
@@ -1126,11 +1252,12 @@ export class StreamableHTTPTransport implements Transport {
   }
 
   async #handle(req: Request): Promise<Response> {
-    if (!originAllowed(req)) return new Response("forbidden origin", { status: 403 });
+    if (!originAllowed(req)) return rpcErrorResponse(403, null, ErrCodeInvalidRequest, "forbidden origin");
     switch (req.method) {
       case "POST":
         return this.#handlePost(req);
       case "DELETE": {
+        // Ends a legacy session; the next initialize starts a new one.
         const sid = req.headers.get("Mcp-Session-Id");
         if (sid && sid === this.#sessionID) this.#sessionID = "";
         return new Response(null, { status: 204 });
@@ -1144,57 +1271,120 @@ export class StreamableHTTPTransport implements Transport {
     const body = await readBodyWithCap(req, maxMessageBytes);
     if (body === null) return new Response("frame too large", { status: 413 });
 
-    let probe: RpcMessage;
+    let parsed: unknown;
     try {
-      probe = JSON.parse(body) as RpcMessage;
-    } catch (err) {
-      return new Response(`parse JSON-RPC: ${String(err)}`, { status: 400 });
+      parsed = JSON.parse(body);
+    } catch {
+      return rpcErrorResponse(400, null, ErrCodeParseError, "parse error");
+    }
+    if (!isObject(parsed)) return rpcErrorResponse(400, null, ErrCodeParseError, "parse error");
+    const msg = parsed;
+    const id = msg.id as JsonId | undefined;
+    const method = typeof msg.method === "string" ? msg.method : "";
+    const isNotification = id === undefined || id === null;
+
+    const version = requestVersion(msg.params);
+    const modern = version !== "";
+    if (modern && !isNotification) {
+      const bad = checkHeaders(req, msg, version);
+      if (bad) return rpcErrorResponse(400, id, bad[0], bad[1]);
+      if (!isObject(requestMeta(msg.params)?.[metaClientCapabilities])) {
+        return rpcErrorResponse(400, id, ErrCodeInvalidParams, `_meta.${metaClientCapabilities} must be an object`);
+      }
+    }
+    if (!modern) {
+      const hv = req.headers.get("MCP-Protocol-Version") ?? "";
+      if (isModernVersion(hv)) {
+        return rpcErrorResponse(
+          400,
+          id,
+          ErrCodeHeaderMismatch,
+          `Header mismatch: MCP-Protocol-Version header names ${hv} but the body has no _meta.${metaProtocolVersion}`,
+        );
+      }
+      // A legacy session, once assigned, must be echoed by every request but
+      // initialize.
+      if (this.#sessionID && method !== MethodInitialize && req.headers.get("Mcp-Session-Id") !== this.#sessionID) {
+        return new Response("missing or unknown session id", { status: 404 });
+      }
     }
 
-    const sid = req.headers.get("Mcp-Session-Id");
-    if (this.#sessionID && probe.method !== "initialize" && sid !== this.#sessionID) {
-      return new Response("missing or unknown session id", { status: 404 });
-    }
-
-    const isNotification = probe.id === undefined || probe.id === null;
     if (isNotification) {
+      // Over HTTP a client cancels by closing its request; a cancellation
+      // naming its own ids cannot be mapped to ours.
+      if (method === MethodCancelled) return new Response(null, { status: 202 });
+      if (this.#closed) return new Response("transport closed", { status: 503 });
       this.#incoming.send(body);
       return new Response(null, { status: 202 });
     }
+    if (this.#closed) return new Response("transport closed", { status: 503 });
 
-    const key = JSON.stringify(probe.id);
-    if (this.#pending.has(key)) {
-      return new Response("duplicate in-flight request id", { status: 409 });
+    // Give the request an id of the transport's own, so clients that number
+    // their requests alike cannot collide.
+    const internal = `h${++this.#seq}`;
+    const key = JSON.stringify(internal);
+    const signal = req.signal;
+    const reply = await new Promise<string | null>((resolve) => {
+      let settled = false;
+      const finish = (r: string | null): void => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        this.#pending.delete(key);
+        resolve(r);
+      };
+      const onAbort = (): void => {
+        finish(null);
+        // The client went away: tell the server to stop working on it.
+        this.#cancel(key);
+      };
+      this.#pending.set(key, { resolve: finish });
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.#incoming.send(JSON.stringify({ ...msg, id: internal }));
+    });
+    if (reply === null) {
+      return new Response(this.#closed ? "transport closed" : "request closed", { status: this.#closed ? 503 : 499 });
     }
 
-    const reply = await new Promise<string | null>((resolve) => {
-      this.#pending.set(key, {
-        resolve: (r) => resolve(r),
-        reject: () => resolve(null),
-      });
-      this.#incoming.send(body);
-    });
-
-    if (reply === null) return new Response("transport closed", { status: 503 });
-
+    let out: Record<string, unknown>;
+    try {
+      const r: unknown = JSON.parse(reply);
+      out = isObject(r) ? r : {};
+    } catch {
+      return new Response("encode reply", { status: 500 });
+    }
+    out.id = id;
+    const status = modern ? statusFor(out) : 200;
     const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (probe.method === "initialize") {
+    if (!modern && method === MethodInitialize) {
       if (!this.#sessionID) this.#sessionID = newSessionID();
       headers["Mcp-Session-Id"] = this.#sessionID;
     }
-    return new Response(reply, { status: 200, headers });
+    return new Response(JSON.stringify(out), { status, headers });
   }
 
+  /** Hand the server a `notifications/cancelled` for the request with transport id `key`. */
+  #cancel(key: string): void {
+    if (this.#closed) return;
+    this.#incoming.send(`{"jsonrpc":"2.0","method":"${MethodCancelled}","params":{"requestId":${key},"reason":"client disconnected"}}`);
+  }
+
+  /**
+   * Route `msg` back to the pending POST whose transport id matches the id of
+   * the message. Messages for unknown ids (notifications, replies to requests
+   * whose client gave up) are dropped.
+   */
   async send(msg: unknown): Promise<void> {
     if (this.#closed) throw new Error("mcp: transport closed");
-    const buf = JSON.stringify(msg);
     const id = (msg as { id?: unknown }).id;
-    if (id === undefined || id === null) return; // notification reply: no waiter
-    const key = JSON.stringify(id);
-    const waiter = this.#pending.get(key);
-    if (!waiter) return; // request already gave up
-    this.#pending.delete(key);
-    waiter.resolve(buf);
+    if (id === undefined || id === null) return;
+    const waiter = this.#pending.get(JSON.stringify(id));
+    if (!waiter) return;
+    waiter.resolve(JSON.stringify(msg));
   }
 
   receive(signal?: AbortSignal): Promise<string | null> {
@@ -1204,7 +1394,7 @@ export class StreamableHTTPTransport implements Transport {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    for (const w of this.#pending.values()) w.reject(new Error("mcp: transport closed"));
+    for (const w of [...this.#pending.values()]) w.resolve(null);
     this.#pending.clear();
     this.#incoming.close();
     this.#server.stop();
@@ -1260,13 +1450,6 @@ function normalizeReplyBodies(raw: string): string[] {
   return framed ? out : [trimmed];
 }
 
-/**
- * Dials a Streamable HTTP MCP server. Each outbound frame is POSTed; the reply
- * body (if any) is queued for the next `receive`. The `Mcp-Session-Id` the
- * server mints on the initialize response is captured and echoed on every later
- * request. A request/response client: it does not handle server-initiated
- * requests.
- */
 /** A `fetch`-compatible function, so callers can inject a custom HTTP client. */
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -1276,13 +1459,53 @@ export interface StreamableHTTPClientOptions {
   fetch?: FetchLike;
 }
 
+/** Whether every body is a JSON-RPC error response. */
+function allRPCErrors(bodies: string[]): boolean {
+  if (bodies.length === 0) return false;
+  for (const b of bodies) {
+    let m: unknown;
+    try {
+      m = JSON.parse(b);
+    } catch {
+      return false;
+    }
+    if (!isObject(m) || m.jsonrpc !== "2.0" || !isObject(m.error)) return false;
+  }
+  return true;
+}
+
+/**
+ * Dials a Streamable HTTP MCP server. Each outbound frame is POSTed and the
+ * JSON-RPC reply body (JSON or an SSE stream) is queued for the next `receive`.
+ *
+ * A request of the stateless revision is sent with the `MCP-Protocol-Version`,
+ * `Mcp-Method` and `Mcp-Name` headers taken from its body, and with an
+ * `Mcp-Param-{Name}` header for every tool argument the tool's input schema
+ * marks with `x-mcp-header`. Tools whose `x-mcp-header` annotations are invalid
+ * are left out of `tools/list` results. Values that are not plain ASCII travel
+ * Base64-encoded as `=?base64?…?=`.
+ *
+ * After an initialize handshake with a server of a handshake-based revision,
+ * the transport echoes the `Mcp-Session-Id` the server assigned and sends the
+ * negotiated `MCP-Protocol-Version`.
+ *
+ * An error status whose body is a JSON-RPC error is delivered as that error, so
+ * the caller sees the server's code (for example an unsupported protocol
+ * version); any other error status fails the `send`. A request/response client:
+ * it does not handle server-initiated requests.
+ */
 export class StreamableHTTPClientTransport implements Transport {
   readonly #url: string;
   readonly #fetch: FetchLike;
   // Bounded so a burst of concurrent replies applies backpressure on send rather
   // than growing the queue without bound; the dispatch loop drains it.
   readonly #replies = new BoundedFrameChannel(maxBufferedReplies);
+  /** Legacy session, learned from the initialize response. */
   #sessionID = "";
+  /** Legacy revision negotiated by initialize. */
+  #legacyVersion = "";
+  /** Tool name to the arguments mirrored into `Mcp-Param` headers, learned from `tools/list` results. */
+  readonly #paramHeaders = new Map<string, ParamHeader[]>();
   #closed = false;
 
   private constructor(url: string, fetchImpl: FetchLike) {
@@ -1305,37 +1528,126 @@ export class StreamableHTTPClientTransport implements Transport {
     return new StreamableHTTPClientTransport(rawURL, opts.fetch ?? ((url, init) => fetch(url, init)));
   }
 
+  /** Record the revision an initialize handshake negotiated, sent from then on in `MCP-Protocol-Version`. */
+  [setLegacyVersionKey](v: string): void {
+    this.#legacyVersion = v;
+  }
+
+  /** The MCP headers for an outgoing message. */
+  #mcpHeaders(msg: Record<string, unknown>): Record<string, string> {
+    const h: Record<string, string> = {};
+    const method = typeof msg.method === "string" ? msg.method : "";
+    const params = isObject(msg.params) ? msg.params : {};
+    const version = requestVersion(params);
+    if (version === "") {
+      if (this.#legacyVersion) h["MCP-Protocol-Version"] = this.#legacyVersion;
+      if (this.#sessionID) h["Mcp-Session-Id"] = this.#sessionID;
+      return h;
+    }
+    h["MCP-Protocol-Version"] = version;
+    if (method !== "") h["Mcp-Method"] = method;
+    switch (method) {
+      case MethodToolsCall:
+      case "prompts/get":
+        h["Mcp-Name"] = encodeHeaderValue(typeof params.name === "string" ? params.name : "");
+        break;
+      case "resources/read":
+        h["Mcp-Name"] = encodeHeaderValue(typeof params.uri === "string" ? params.uri : "");
+        break;
+    }
+    if (method === MethodToolsCall && typeof params.name === "string") {
+      for (const p of this.#paramHeaders.get(params.name) ?? []) {
+        const v = paramHeaderValue(p, params.arguments);
+        if (v !== undefined) h[`Mcp-Param-${p.name}`] = encodeHeaderValue(v);
+      }
+    }
+    return h;
+  }
+
   async send(msg: unknown, signal?: AbortSignal): Promise<void> {
     if (this.#closed) throw new Error("mcp: transport closed");
+    const body = JSON.stringify(msg);
+    const out: Record<string, unknown> = isObject(msg) ? msg : {};
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
+      ...this.#mcpHeaders(out),
     };
-    if (this.#sessionID) headers["Mcp-Session-Id"] = this.#sessionID;
-
-    const init: RequestInit = {
-      method: "POST",
-      headers,
-      body: JSON.stringify(msg),
-    };
+    const init: RequestInit = { method: "POST", headers, body };
     if (signal) init.signal = signal;
     const res = await this.#fetch(this.#url, init);
 
+    // Capture the legacy session id minted on the initialize response so later
+    // requests echo it.
     const got = res.headers.get("Mcp-Session-Id");
-    if (got && !this.#sessionID) this.#sessionID = got;
+    if (got && out.method === MethodInitialize) this.#sessionID = got;
 
     // Cap the reply read so a runaway server can't force unbounded buffering.
     const raw = await readLimitedText(res.body, maxMessageBytes);
-    if (!res.ok) {
+    const bodies = normalizeReplyBodies(raw);
+    if (!res.ok && !allRPCErrors(bodies)) {
       const m = raw.trim() || res.statusText;
       throw new Error(`mcp: server returned HTTP ${res.status}: ${m}`);
     }
     // Every event in the body reaches the dispatch loop, in order: delivering
     // only the first would hand it a progress notification and drop the reply
     // queued behind it. An empty body (202 to a notification) delivers nothing.
-    for (const reply of normalizeReplyBodies(raw)) {
-      await this.#replies.send(reply, signal);
+    for (const reply of bodies) {
+      if (reply === "") continue;
+      await this.#replies.send(this.#inspectReply(reply, out), signal);
     }
+  }
+
+  /**
+   * Adjust one reply before it is queued. An error response without an id
+   * answers the request just sent, so it gets that request's id. A `tools/list`
+   * result has its tools with invalid `x-mcp-header` annotations removed, and
+   * the valid annotations are recorded.
+   */
+  #inspectReply(reply: string, sent: Record<string, unknown>): string {
+    let m: unknown;
+    try {
+      m = JSON.parse(reply);
+    } catch {
+      return reply;
+    }
+    if (!isObject(m) || Object.hasOwn(m, "method")) return reply;
+    let changed = false;
+    const sentID = sent.id;
+    if ((m.id === undefined || m.id === null) && sentID !== undefined && sentID !== null && Object.hasOwn(m, "error")) {
+      m.id = sentID;
+      changed = true;
+    }
+    if (sent.method === MethodToolsList && isObject(m.result) && this.#filterTools(m.result)) changed = true;
+    return changed ? JSON.stringify(m) : reply;
+  }
+
+  /**
+   * Drop tools whose `x-mcp-header` annotations are invalid from a `tools/list`
+   * result, in place, and record the headers of the others. Reports whether the
+   * result changed.
+   */
+  #filterTools(result: Record<string, unknown>): boolean {
+    const tools = result.tools;
+    if (!Array.isArray(tools)) return false;
+    const kept: unknown[] = [];
+    for (const raw of tools) {
+      if (!isObject(raw)) continue;
+      const name = typeof raw.name === "string" ? raw.name : "";
+      let params: ParamHeader[];
+      try {
+        params = paramHeaders(raw.inputSchema);
+      } catch {
+        this.#paramHeaders.delete(name);
+        continue;
+      }
+      if (params.length > 0) this.#paramHeaders.set(name, params);
+      else this.#paramHeaders.delete(name);
+      kept.push(raw);
+    }
+    if (kept.length === tools.length) return false;
+    result.tools = kept;
+    return true;
   }
 
   receive(signal?: AbortSignal): Promise<string | null> {

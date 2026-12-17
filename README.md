@@ -71,6 +71,8 @@ unchanged.
 | `@galdor/memory-qdrant` · `-pgvector` · `-s3vectors` | Vector memory backends. |
 | `@galdor/mcp` | Model Context Protocol client + server (JSON-RPC 2.0 over stdio, SSE and Streamable HTTP). |
 | `@galdor/a2a` | Agent-to-Agent protocol client + server (JSON-RPC 2.0 over HTTP). |
+| `@galdor/agui` | Serve an agent to AG-UI front ends over server-sent events: streamed text and tool calls, frontend tools, approvals as interrupts. |
+| `@galdor/temporalagent` | Run an agent as a durable Temporal workflow: model and tool calls as activities, approvals as updates (Node; experimental on Bun ≥ 1.4). |
 | `@galdor/dashboard` | Embedded observability UI served over `Bun.serve`. |
 | `@galdor/cli` | The `galdor` command-line tool (`scry`, `ui`, `cast`, `doctor`), compiled to a single binary. |
 

@@ -110,9 +110,8 @@ describe("Client <-> Server over an in-memory transport", () => {
     const greet = reg.get("greet");
     expect(greet).toBeDefined();
     const result = await greet!.executeJSON({ who: "world" });
-    // The adapter wraps the remote tool's free-form text result as { text }.
-    expect(result).toHaveProperty("text");
-    expect(JSON.parse((result as { text: string }).text)).toEqual({ message: "hello, world" });
+    // The tool answers in JSON, so the adapter returns that JSON itself.
+    expect(result).toEqual({ message: "hello, world" });
     stop();
     await serveDone;
   });
@@ -125,10 +124,11 @@ describe("Client <-> Server over an in-memory transport", () => {
     await serveDone;
   });
 
-  test("an empty tool name is method-not-found (-32601)", async () => {
+  test("an unknown or empty tool name is invalid params (-32602)", async () => {
     const { client, serveDone, stop } = connect();
     await client.initialize();
-    await expect(client.call("", {})).rejects.toMatchObject({ code: -32601 });
+    await expect(client.call("", {})).rejects.toMatchObject({ code: -32602 });
+    await expect(client.call("nope", {})).rejects.toMatchObject({ code: -32602, message: "mcp: JSON-RPC -32602: Unknown tool: nope" });
     stop();
     await serveDone;
   });

@@ -29,6 +29,8 @@ const PUBLISHABLE = [
   "providerset",
   "mcp",
   "a2a",
+  "agui",
+  "temporalagent",
   "dashboard",
 ];
 

@@ -36,6 +36,9 @@
       "@galdor/providerset": ["./packages/providerset/src/index.ts"],
       "@galdor/mcp": ["./packages/mcp/src/index.ts"],
       "@galdor/a2a": ["./packages/a2a/src/index.ts"],
+      "@galdor/agui": ["./packages/agui/src/index.ts"],
+      "@galdor/temporalagent": ["./packages/temporalagent/src/index.ts"],
+      "@galdor/temporalagent/workflow": ["./packages/temporalagent/src/workflow.ts"],
       "@galdor/dashboard": ["./packages/dashboard/src/index.ts"]
     }
   },

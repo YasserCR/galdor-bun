@@ -1,12 +1,13 @@
 /**
- * Retrieval-time graph expansion (§5). OKF cross-links are directed edges of
+ * Retrieval-time graph expansion (§6.4). OKF cross-links are directed edges of
  * an untyped relationship graph; {@link GraphExpander} turns the bundle's
  * graph into "give me this concept and the concepts it links to" without any
  * manual outlink walking.
  */
 
 import type { Chunk, Query, Result, Store } from "@galdor/core/memory";
-import { chunkConcepts, MetaConceptID } from "./bundle.ts";
+import { chunkConcepts } from "./bundle.ts";
+import { MetaConceptID } from "./meta.ts";
 import type { Bundle } from "./okfbundle.ts";
 
 /** Construction options for {@link GraphExpander}. */
@@ -94,7 +95,7 @@ export class GraphExpander implements Store {
     const ids = [...bestScore.keys()].sort((a, b) => {
       const sa = bestScore.get(a) ?? 0;
       const sb = bestScore.get(b) ?? 0;
-      return sa !== sb ? sb - sa : a.localeCompare(b);
+      return sa !== sb ? sb - sa : a < b ? -1 : a > b ? 1 : 0;
     });
     const byId = this.#chunkIndex();
     for (const id of ids) {
@@ -129,7 +130,7 @@ export class GraphExpander implements Store {
   #chunkIndex(): Map<string, Chunk> {
     if (!this.#chunkById) {
       this.#chunkById = new Map();
-      for (const chunk of chunkConcepts(this.#bundle.concepts)) {
+      for (const chunk of chunkConcepts(this.#bundle.documents())) {
         if (!this.#chunkById.has(chunk.documentId)) this.#chunkById.set(chunk.documentId, chunk);
       }
     }
