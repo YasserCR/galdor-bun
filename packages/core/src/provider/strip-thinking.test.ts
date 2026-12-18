@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assistantMessage, ContentType, type Message, messageText, type Usage } from "../schema/index.ts";
+import { assistantMessage, ContentType, type Grounding, type Message, messageText, Role, type Usage } from "../schema/index.ts";
 import { type Capabilities, type Event, EventType, type Provider, type Request, type Response } from "./index.ts";
 import { extractThinkingBlocks, stripThinkingBlocks } from "./strip-thinking.ts";
 
@@ -123,5 +123,21 @@ describe("stripThinkingBlocks (stream)", () => {
     expect(stopped && messageText(stopped)).toBe("keepend");
     // The provider's own message object is untouched.
     expect(messageText(original)).toBe("keep<think>drop</think>end");
+  });
+});
+
+describe("citations on stripped text", () => {
+  test("each citation still marks the text it cited", async () => {
+    const text = "<think>r</think> Paris is the capital. <think>more</think>Lyon is not.";
+    const cite = (s: string) => ({ url: `https://${s}`, start: text.indexOf(s), end: text.indexOf(s) + s.length });
+    for (const wrap of [stripThinkingBlocks, extractThinkingBlocks]) {
+      const grounding: Grounding = { citations: [cite("Paris"), cite("Lyon"), cite("more"), { url: "https://whole" }] };
+      const message: Message = { role: Role.Assistant, content: [{ type: ContentType.Text, text, grounding }] };
+      const resp = await wrap(stub({ message, usage: usage(), model: "m", stopReason: "end_turn" })).generate(req);
+      const got = resp.message.content[0]!;
+      const marked = got.grounding!.citations.map((c) => (c.end ? got.text!.slice(c.start, c.end) : c.url));
+      expect(marked).toEqual(["Paris", "Lyon", "https://whole"]);
+      expect(grounding.citations[0]!.start).toBe(text.indexOf("Paris"));
+    }
   });
 });

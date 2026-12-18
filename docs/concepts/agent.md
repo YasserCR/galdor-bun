@@ -36,12 +36,13 @@ interface Config {
   provider: Provider;        // required
   model: string;             // required
   tools?: Registry;          // when set, its definitions ride along on every turn
+  providerTools?: ProviderTool[]; // web search, fetch, code the provider runs
   maxIterations?: number;    // model↔tool cycles. Default 10
   temperature?: number;
   topP?: number;
   maxTokens?: number;
   stopSequences?: string[];
-  forceToolUse?: boolean;    // the first turn must call a tool
+  forceToolUse?: boolean;    // "required" until a tool has run
   inputGuards?: InputGuard[];    // vet user messages before the model
   outputGuards?: OutputGuard[];  // vet model messages before they're returned
 
@@ -58,7 +59,7 @@ interface Config {
 
 Invalid combinations throw at construction rather than failing mid-run: no provider, no model, `forceToolUse` without `tools`, `tools` on a provider whose `capabilities().toolCalling` is false, `needsApproval` or `approve` without `tools`, a negative `tokenBudget`, or a client tool that has no name, repeats a name, or shares a name with a tool in `tools`.
 
-Some models reject a forced tool choice and get `auto` instead (see the provider's docs), so on them `forceToolUse` does not guarantee the first tool call; name the tool in the system prompt as well.
+`forceToolUse` forces the first model turn after each user message: once a tool result follows that message, the choice is `auto` and the model can answer. Some models reject a forced tool choice and get `auto` instead (see the provider's docs), so on them `forceToolUse` does not guarantee the first tool call; name the tool in the system prompt as well.
 
 ### State
 
@@ -101,7 +102,7 @@ pendingToolCalls(state); // the latest turn's tool calls that no result answers 
 
 ### Hitting the cap
 
-`stoppedAtIterationCap` is the field to check. When the loop runs out of iterations with tool calls still pending, `finalText` holds a best-effort partial answer and the flag is set:
+`stoppedAtIterationCap` is the field to check. When the loop runs out of iterations with tool calls still pending, or on a paused turn the provider had yet to finish, `finalText` holds a best-effort partial answer and the flag is set:
 
 ```ts
 const final = await react.invoke(seedState(question));
@@ -224,6 +225,21 @@ await run({ provider, model, onStream: (ev) => ev.contentDelta && process.stdout
 
 This is different from `react.stream()`, which yields graph events (node starts and ends) rather than model tokens.
 
+### Let the provider search the web or run code
+
+`providerTools` declares tools the provider runs on its own servers, such as web search. Every model call in the run carries them, next to `tools`. When the provider pauses a long turn (`StopReason.PauseTurn`), the loop resumes it on its own; each resumption counts toward `maxIterations` and `tokenBudget`, and `finalText` holds the text of the whole turn. See [Provider tools](provider-tools.md).
+
+```ts
+import { ProviderToolKind } from "@galdor/core/schema";
+
+const react = newReAct({
+  provider,
+  model: "claude-haiku-4-5",
+  tools: registry,
+  providerTools: [{ kind: ProviderToolKind.WebSearch }],
+});
+```
+
 ## Plan and execute
 
 Plan the steps up front, execute them one at a time, then re-plan with what was learned. Better than ReAct when a task has real structure and worse when it doesn't — the planning round trip is pure overhead on "what's the weather".
@@ -256,6 +272,8 @@ newPlanAndExecute({
   replannerProvider: anthropic, replannerModel: "claude-sonnet-4-5",
 });
 ```
+
+`providerTools` gives the executor of each step tools the provider runs itself, such as web search; the planner and replanner run without them, and a step's result is the executor's text. See [Provider tools](provider-tools.md).
 
 `provider` and `model` are required *unless* you supply all three roles. Mix and match — a top-level `provider` with only `plannerModel` overridden works fine. The `plannerPrompt` and `replannerPrompt` defaults are overridable, but a replacement has to keep producing the same shape the parser expects.
 

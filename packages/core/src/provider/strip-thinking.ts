@@ -13,7 +13,7 @@
  * (thinking content emitted natively by a provider) are left untouched.
  */
 
-import { ContentType, type Message, thinkingPart } from "../schema/index.ts";
+import { ContentType, type Grounding, type Message, thinkingPart } from "../schema/index.ts";
 import { type Event, EventType, type Provider, type Request, type Response, type RunContext } from "./index.ts";
 
 /**
@@ -105,7 +105,10 @@ function stripMessage(m: Message): void {
     const p = m.content[i]!;
     if (p.type !== ContentType.Text) continue;
     const [cleaned, changed] = stripText(p.text ?? "");
-    if (changed) p.text = cleaned;
+    if (changed) {
+      if (p.grounding !== undefined) p.grounding = shiftGrounding(p.grounding, p.text ?? "");
+      p.text = cleaned;
+    }
   }
 }
 
@@ -132,6 +135,7 @@ function extractMessage(m: Message): void {
     if (p.type !== ContentType.Text) continue;
     const [cleaned, th, changed] = extractText(p.text ?? "");
     if (changed) {
+      if (p.grounding !== undefined) p.grounding = shiftGrounding(p.grounding, p.text ?? "");
       p.text = cleaned;
       thinks.push(...th);
     }
@@ -153,6 +157,40 @@ function extractText(input: string): [string, string[], boolean] {
   const thinks = matches.map((m) => m[1] ?? "");
   const out = input.replace(thinkBlockRe, "");
   return [out.trim(), thinks, true];
+}
+
+/**
+ * Return `g` with its citation offsets moved from the text `input` to the same
+ * text with its think blocks removed and trimmed, as {@link stripText} leaves
+ * it, so each still marks the text it cited. A citation whose cited text lay
+ * inside a think block is dropped. `g` is copied, never changed.
+ */
+function shiftGrounding(g: Grounding, input: string): Grounding {
+  const removed = [...input.matchAll(thinkBlockRe)].map((m) => [m.index, m.index + m[0].length] as const);
+  const stripped = input.replace(thinkBlockRe, "");
+  const lead = stripped.length - stripped.trimStart().length;
+  const size = stripped.trim().length;
+  // at maps an offset into input to one into the cleaned text.
+  const at = (o: number): number => {
+    let n = o;
+    for (const [from, to] of removed) {
+      if (o >= to) n -= to - from;
+      else if (o > from) n -= o - from;
+    }
+    return Math.min(Math.max(n - lead, 0), size);
+  };
+  const citations = [];
+  for (const c of g.citations) {
+    if (!c.start && !c.end) {
+      citations.push(c);
+      continue;
+    }
+    const start = at(c.start ?? 0);
+    const end = at(c.end ?? 0);
+    if (start >= end) continue;
+    citations.push({ ...c, start, end });
+  }
+  return { ...g, citations };
 }
 
 /**

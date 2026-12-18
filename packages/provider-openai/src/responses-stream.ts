@@ -5,12 +5,15 @@
  * `response.completed` or `response.incomplete`, which carry the final usage and
  * status. A stream that closes before either fails rather than reading as a
  * complete answer. Encrypted reasoning arrives on finished reasoning items and is
- * carried on the terminal MessageStop as signed thinking parts.
+ * carried on the terminal MessageStop as signed thinking parts. When the reply
+ * has built-in tool items or citations, the terminal MessageStop carries the
+ * reply's whole content instead, read from the finished response in output order.
  */
 
 import { APIError, classify, type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
 import { type ContentPart, Role } from "@galdor/core/schema";
 import { errorCodeText, kindForType, normalizeHTTPError } from "./errors.ts";
+import { hasBuiltinContent, orderedContent } from "./providertools.ts";
 import { type RespItem, type RespResponse, reasoningPart, respFailure, respStopReason, respUsageFromWire } from "./responses.ts";
 import { noStreamError, parseDataLine, StreamWitness, sseBlocks } from "./stream.ts";
 
@@ -163,6 +166,13 @@ function* handleEvent(ev: RespEvent, state: RespStreamState): Generator<Event> {
         stop.model = ev.response.model ?? "";
       }
       if (state.thinking.length > 0) stop.message = { role: Role.Assistant, content: state.thinking };
+      // Built-in tool items and citations are read from the finished response,
+      // which holds every output item in order.
+      if (ev.response && hasBuiltinContent(ev.response.output)) {
+        const { content, refused } = orderedContent(ev.response.output);
+        stop.message = { role: Role.Assistant, content };
+        if (refused) stop.stopReason = "refusal";
+      }
       yield stop;
       return;
     }

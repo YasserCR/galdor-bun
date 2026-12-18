@@ -61,7 +61,7 @@ instrumentProvider(provider, tracer, {
 });
 ```
 
-`captureContent` records the request messages as `gen_ai.input.messages`, the response as `gen_ai.output.messages` and the tools offered as `gen_ai.tool.definitions`, in the semantic conventions' JSON format, which trace backends render and [replay](replay.md) reads. Passed to `instrumentTool` or `instrumentRegistry`, it records each call's `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
+`captureContent` records the request messages as `gen_ai.input.messages`, the response as `gen_ai.output.messages`, the tools offered as `gen_ai.tool.definitions` and the [provider tools](provider-tools.md) declared as `galdor.request.provider_tools`, in the semantic conventions' JSON format, which trace backends render and [replay](replay.md) reads. Passed to `instrumentTool` or `instrumentRegistry`, it records each call's `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
 
 `captureReasoning` adds the model's reasoning as `reasoning` parts: to `gen_ai.output.messages` for the response and, together with `captureContent`, to `gen_ai.input.messages` for the earlier assistant turns a request sends back. On its own, without `captureContent`, the output message carries only the reasoning. Without it, no reasoning is recorded anywhere. The reasoning is read from the thinking parts of the response, so it only appears when the provider surfaces them.
 
@@ -76,9 +76,11 @@ Messages follow the conventions' schema: `{ "role", "parts", "name" }`, with `te
 | `signature` | `reasoning` and `tool_call` parts | the provider's signature, which goes back to the model on the next turn |
 | `cache_control` | message | the message's prompt-caching marker |
 | `galdor.redacted_reasoning` | part type | redacted reasoning, its data in `signature` |
+| `galdor.provider_tool_call`, `galdor.provider_tool_result` with `provider_tool` | part type | a [provider tool](provider-tools.md) call or result, its content in `provider_tool` |
+| `grounding` | `text` part | the sources the provider cited for the text |
 | `_OTHER` with `type_original` | part type | a content part of a type the conventions don't define |
 
-A tool result is one `tool_call_response` part: `response` is the text, or the list of parts when the result has more than one. `decodeInputMessages`, `decodeOutputMessages` and `decodeToolDefinitions` turn the recorded JSON back into `Message` and `ToolDef` values. They also read the `arguments_raw` and `parameters_raw` properties that the Go implementation of galdor writes for arguments or schemas that are not valid JSON, returning those values as strings.
+A tool result is one `tool_call_response` part: `response` is the text, or the list of parts when the result has more than one. `decodeInputMessages`, `decodeOutputMessages` and `decodeToolDefinitions` turn the recorded JSON back into `Message` and `ToolDef` values. They also read `arguments_raw` and `parameters_raw` properties, which a recording may carry for arguments or schemas that are not valid JSON, returning those values as strings.
 
 ## Run ids tie a trace together
 
@@ -230,6 +232,8 @@ galdor.span.label                      label set with withSpanLabel
 galdor.provider.streaming              bool, true for stream() calls
 galdor.response.stop_reason            galdor's stop reason ("end_turn", "tool_use", ...)
 galdor.request.tool_choice             the request's tool choice (captureContent only)
+galdor.request.provider_tools          JSON: the request's provider tools (captureContent only)
+galdor.usage.web_searches              int, web searches a provider tool ran, when reported
 galdor.tool.input_size_bytes           int
 galdor.tool.output_size_bytes          int
 ```

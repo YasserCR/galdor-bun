@@ -69,6 +69,9 @@ rejected at construction, and throttling/5xx responses are retried with backoff.
   `reasoning_config` with a thinking budget. Each reasoning block comes back as
   its own thinking part with its signature, encrypted blocks as redacted
   thinking parts; send the assistant message back unchanged on the next turn.
+- No provider tools: the Converse API runs no web search, fetch or code
+  execution for the model, so a request with `providerTools` fails with an
+  `UnsupportedError` before it is sent.
 
 ## License
 

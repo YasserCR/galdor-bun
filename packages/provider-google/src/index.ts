@@ -3,7 +3,8 @@
  *
  * Implements galdor's {@link Provider} interface over the AI Studio
  * /v1beta/models/{model}:generateContent surface, supporting tool calling,
- * vision input, thinking and structured output. It speaks the raw HTTP wire
+ * vision input, thinking, structured output, and Google Search, URL context and
+ * code execution as provider tools (`Request.providerTools`). It speaks the raw HTTP wire
  * format directly, with no third-party SDK dependency. Construct one with
  * {@link newGoogle}.
  *
@@ -112,6 +113,7 @@ export class GoogleProvider implements Provider {
       promptCaching: false,
       visionInput: true,
       reasoning: true,
+      providerTools: true,
       maxContextTokens: 1_048_576,
     };
   }

@@ -23,7 +23,9 @@ import type { RunContext } from "../runtime/context.ts";
 import {
   type Message,
   messageText,
+  type ProviderTool,
   Role,
+  StopReason,
   systemMessage,
   type ToolCall,
   type ToolDef,
@@ -48,7 +50,10 @@ export interface State {
   finalText: string;
   /** How many times the model node executed in this run. */
   iterations: number;
-  /** Set when the loop stopped at the iteration cap with tool calls pending. */
+  /**
+   * Set when the loop stopped at the iteration cap with tool calls pending, or
+   * on a paused turn the provider had yet to finish.
+   */
   stoppedAtIterationCap: boolean;
   /**
    * Index into {@link State.messages} up to which input guards have already
@@ -139,15 +144,15 @@ function messagesDigest(msgs: Message[]): string {
 
 /**
  * Raised by {@link run} when the loop hit the iteration cap while tool calls
- * were still pending, so callers don't mistake a truncated run for a completed
- * empty answer. Any best-effort partial text the model produced is carried on
+ * were still pending or a paused turn was unfinished, so callers don't mistake
+ * a truncated run for a completed empty answer. Any best-effort partial text the model produced is carried on
  * {@link MaxIterationsError.finalText}.
  */
 export class MaxIterationsError extends Error {
   override name = "MaxIterationsError";
   readonly finalText: string;
   constructor(finalText: string) {
-    super("agent: stopped at MaxIterations with tool calls still pending");
+    super("agent: stopped at MaxIterations before the turn finished");
     this.finalText = finalText;
   }
 }
@@ -209,9 +214,11 @@ export interface Config {
   maxTokens?: number;
   stopSequences?: string[];
   /**
-   * When true, the first model turn must invoke a tool (ToolChoice required).
-   * Some models reject a forced tool choice and get "auto" instead (see the
-   * provider's docs); there the tool call is not guaranteed.
+   * When true, the first model turn after each user message must invoke a
+   * tool (ToolChoice required); once a tool result follows that message, the
+   * choice is "auto" and the model can answer. Some models reject a forced
+   * tool choice and get "auto" instead (see the provider's docs); there the
+   * tool call is not guaranteed.
    */
   forceToolUse?: boolean;
   /**
@@ -271,6 +278,17 @@ export interface Config {
    * again to continue. Names must not repeat a name in `tools`.
    */
   clientTools?: ToolDef[];
+  /**
+   * Tools the provider runs itself, such as web search, declared on every
+   * model call ({@link Request.providerTools}). The loop does not execute
+   * them: their calls and results stay in the assistant messages. When the
+   * provider pauses a long turn ({@link StopReason.PauseTurn}), the loop sends
+   * the conversation back so the model continues; each continuation counts
+   * toward {@link Config.maxIterations} and {@link Config.tokenBudget}. The
+   * provider must advertise `providerTools` in its capabilities, or each call
+   * fails with an `UnsupportedError`. Optional.
+   */
+  providerTools?: ProviderTool[];
   /**
    * When set, each model call streams if the provider supports it, and every
    * stream event is passed here as it arrives. The reply is assembled from
@@ -387,36 +405,57 @@ export function newReAct(cfg: Config): Runnable<State> {
       }
     }
 
-    const req: Request = { model: cfg.model, messages: history };
-    if (toolDefs.length > 0) req.tools = toolDefs;
-    if (cfg.temperature !== undefined) req.temperature = cfg.temperature;
-    if (cfg.topP !== undefined) req.topP = cfg.topP;
-    if (cfg.maxTokens !== undefined) req.maxTokens = cfg.maxTokens;
-    if (cfg.stopSequences !== undefined) req.stopSequences = cfg.stopSequences;
-    if (cfg.forceToolUse && toolDefs.length > 0) req.toolChoice = "required";
-    else if (toolDefs.length > 0) req.toolChoice = "auto";
-
-    const resp = streaming && cfg.onStream ? await streamCall(cfg.provider, req, cfg.onStream, ctx) : await cfg.provider.generate(req, ctx);
-    await checkOutput(cfg.outputGuards, resp.message, ctx);
-    const next: State = {
-      ...s,
-      ...guarded,
-      messages: [...history, resp.message],
-      iterations: s.iterations + 1,
-      usage: usageAdd(s.usage ?? emptyUsage(), resp.usage),
-      stoppedAtBudget: false,
-    };
+    // A provider running provider tools may pause a long turn
+    // (StopReason.PauseTurn); it continues when it gets the conversation back
+    // with the paused reply appended. Each continuation is one more model call
+    // and counts as an iteration. pausedText keeps the text of the paused
+    // replies, so finalText holds the whole turn's answer.
+    let pausedText = "";
+    let next: State = { ...s, ...guarded, messages: history, stoppedAtBudget: false };
     if (cfg.compact) next.compactions = compactions;
+    for (;;) {
+      const req: Request = { model: cfg.model, messages: next.messages };
+      if (toolDefs.length > 0) req.tools = toolDefs;
+      if (cfg.providerTools !== undefined && cfg.providerTools.length > 0) req.providerTools = cfg.providerTools;
+      if (cfg.temperature !== undefined) req.temperature = cfg.temperature;
+      if (cfg.topP !== undefined) req.topP = cfg.topP;
+      if (cfg.maxTokens !== undefined) req.maxTokens = cfg.maxTokens;
+      if (cfg.stopSequences !== undefined) req.stopSequences = cfg.stopSequences;
+      if (cfg.forceToolUse && toolDefs.length > 0 && !toolsRanSinceUser(next.messages)) req.toolChoice = "required";
+      else if (toolDefs.length > 0) req.toolChoice = "auto";
 
-    if ((resp.message.toolCalls ?? []).length === 0) {
-      next.finalText = messageText(resp.message);
-    } else if (next.iterations >= maxIter && serverCalls(next).length > 0) {
-      // Cap reached with tool calls pending: the router ends this cycle without
-      // executing the tools. Flag the truncation and surface any text produced.
-      next.stoppedAtIterationCap = true;
-      next.finalText = messageText(resp.message);
+      const resp =
+        streaming && cfg.onStream ? await streamCall(cfg.provider, req, cfg.onStream, ctx) : await cfg.provider.generate(req, ctx);
+      await checkOutput(cfg.outputGuards, resp.message, ctx);
+      next = {
+        ...next,
+        messages: [...next.messages, resp.message],
+        iterations: next.iterations + 1,
+        usage: usageAdd(next.usage ?? emptyUsage(), resp.usage),
+      };
+
+      const calls = resp.message.toolCalls ?? [];
+      if (resp.stopReason === StopReason.PauseTurn && calls.length === 0) {
+        pausedText += messageText(resp.message);
+        if ((cfg.tokenBudget ?? 0) > 0 && usageTotal(next.usage ?? emptyUsage()) >= (cfg.tokenBudget ?? 0)) {
+          return { ...next, stoppedAtBudget: true, finalText: pausedText };
+        }
+        if (next.iterations >= maxIter) {
+          return { ...next, stoppedAtIterationCap: true, finalText: pausedText };
+        }
+        continue;
+      }
+      if (calls.length === 0) {
+        next.finalText = pausedText + messageText(resp.message);
+      } else if (next.iterations >= maxIter && serverCalls(next).length > 0) {
+        // Cap reached with tool calls pending: the router ends this cycle
+        // without executing the tools. Flag the truncation and surface any text
+        // produced.
+        next.stoppedAtIterationCap = true;
+        next.finalText = pausedText + messageText(resp.message);
+      }
+      return next;
     }
-    return next;
   };
 
   const toolsNode: NodeFunc<State> = async (s, ctx) => {
@@ -525,7 +564,8 @@ export function seedState(input: string, system: string[] = []): State {
  * nested run inherits (an explicit `signal` takes precedence).
  * @returns The assistant's final text answer.
  * @throws MaxIterationsError when the loop was truncated at the iteration cap
- * with tool calls still pending; the partial text is on its `finalText` field.
+ * with tool calls still pending or a paused turn unfinished; the partial text
+ * is on its `finalText` field.
  * @throws TokenBudgetError when the loop stopped at {@link Config.tokenBudget}.
  * @throws ClientToolCallsError when the loop stopped with
  * {@link Config.clientTools} calls for the caller to run.
@@ -570,4 +610,14 @@ async function streamCall(provider: Provider, req: Request, onEvent: (ev: Event)
     }
   }
   return collectStream(tee());
+}
+
+/** Whether a tool result follows the last user message of `msgs`. */
+function toolsRanSinceUser(msgs: readonly Message[]): boolean {
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const role = msgs[i]!.role;
+    if (role === Role.Tool) return true;
+    if (role === Role.User) return false;
+  }
+  return false;
 }

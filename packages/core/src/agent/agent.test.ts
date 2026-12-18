@@ -96,6 +96,27 @@ describe("ReAct — tool loop", () => {
     expect(toolMsg?.content[0]).toEqual(textPart('{"sum":5}'));
   });
 
+  test("forceToolUse forces the first turn after each user message only", async () => {
+    const add = defineTool({
+      name: "add",
+      input: z.object({ a: z.number(), b: z.number() }),
+      handler: ({ a, b }) => ({ sum: a + b }),
+    });
+    const provider = new ScriptedProvider([
+      toolCallTurn("c1", "add", { a: 2, b: 3 }),
+      textTurn("It is 5."),
+      toolCallTurn("c2", "add", { a: 2, b: 3 }),
+      textTurn("Still 5."),
+    ]);
+    const r = newReAct({ provider, tools: new Registry(add), model: "m", forceToolUse: true });
+    const first = await r.invoke(seedState("2+3?"));
+    expect(first.finalText).toBe("It is 5.");
+    expect(first.stoppedAtIterationCap).toBe(false);
+    const second = await r.invoke({ ...first, messages: [...first.messages, userMessage("again?")] });
+    expect(second.finalText).toBe("Still 5.");
+    expect(provider.seen.map((q) => q.toolChoice)).toEqual(["required", "auto", "required", "auto"]);
+  });
+
   test("stops at the iteration cap when tools never resolve", async () => {
     const echo = defineTool({ name: "echo", input: z.object({}), handler: () => ({}) });
     const tools = new Registry(echo);

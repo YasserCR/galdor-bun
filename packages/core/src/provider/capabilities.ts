@@ -25,6 +25,7 @@ import type { Capabilities, Request } from "./index.ts";
  *   - an image content part present but {@link Capabilities.visionInput} is false
  *   - a cache-control hint present but {@link Capabilities.promptCaching} is false
  *   - reasoning enabled but {@link Capabilities.reasoning} is false
+ *   - provider tools declared but {@link Capabilities.providerTools} is not true
  *
  * Streaming is not validated here; a provider whose
  * {@link Capabilities.streaming} is false rejects streaming on its own.
@@ -48,6 +49,9 @@ export function validateRequest(caps: Capabilities, req: Request): UnsupportedEr
   }
   if (req.reasoning?.enabled && !caps.reasoning) {
     return unsupported("provider does not support reasoning but request.reasoning is enabled");
+  }
+  if (req.providerTools !== undefined && req.providerTools.length > 0 && !caps.providerTools) {
+    return unsupported(`provider does not run provider tools but request.providerTools has ${req.providerTools.length} entries`);
   }
   return null;
 }

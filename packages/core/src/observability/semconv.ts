@@ -8,12 +8,17 @@
 
 import { APIError } from "../provider/errors.ts";
 import {
+  type Citation,
   type ContentPart,
   ContentType,
+  type Grounding,
   type ImageContent,
   type JSONValue,
   type Message,
+  type ProviderToolContent,
+  type ProviderToolKind,
   Role,
+  type Source,
   StopReason,
   type ToolCall,
   type ToolDef,
@@ -106,6 +111,8 @@ export function inputModality(msgs: readonly Message[]): string {
 
 // Part types galdor writes beyond the ones the conventions define.
 const PART_REDACTED_REASONING = "galdor.redacted_reasoning";
+const PART_PROVIDER_TOOL_CALL = "galdor.provider_tool_call";
+const PART_PROVIDER_TOOL_RESULT = "galdor.provider_tool_result";
 const PART_OTHER = "_OTHER";
 
 /** A message in the conventions' format. `cache_control` is a galdor extension. */
@@ -116,7 +123,11 @@ interface SemconvMessage {
   cache_control?: { type: string };
 }
 
-/** One part of a message. `signature`, `arguments_raw` and `type_original` are galdor extensions. */
+/**
+ * One part of a message. `signature`, `arguments_raw`, `type_original`,
+ * `provider_tool` and `grounding` are galdor extensions: `provider_tool`
+ * carries a provider tool part, `grounding` a text part's citations.
+ */
 interface SemconvPart {
   type: string;
   type_original?: string;
@@ -130,6 +141,8 @@ interface SemconvPart {
   mime_type?: string;
   uri?: string;
   signature?: string;
+  provider_tool?: { [key: string]: JSONValue };
+  grounding?: { [key: string]: JSONValue };
 }
 
 interface SemconvToolDef {
@@ -157,7 +170,115 @@ function part(fields: SemconvPart): SemconvPart {
   if (fields.mime_type) out.mime_type = fields.mime_type;
   if (fields.uri) out.uri = fields.uri;
   if (fields.signature) out.signature = fields.signature;
+  if (fields.provider_tool !== undefined) out.provider_tool = fields.provider_tool;
+  if (fields.grounding !== undefined) out.grounding = fields.grounding;
   return out;
+}
+
+// Provider tool content and grounding are written with snake_case keys in a
+// fixed order, empty fields left out, so the encoding is stable and matches
+// the Go library's.
+
+function encodeSource(src: Source): { [key: string]: JSONValue } {
+  const out: { [key: string]: JSONValue } = { url: src.url };
+  if (src.title) out.title = src.title;
+  return out;
+}
+
+function encodeProviderTool(c: ProviderToolContent): { [key: string]: JSONValue } {
+  const out: { [key: string]: JSONValue } = {};
+  if (c.id) out.id = c.id;
+  if (c.kind) out.kind = c.kind;
+  if (c.name) out.name = c.name;
+  if (c.input !== undefined) out.input = c.input;
+  if (c.sources && c.sources.length > 0) out.sources = c.sources.map(encodeSource);
+  if (c.output) out.output = c.output;
+  if (c.error) out.error = c.error;
+  if (c.container) out.container = c.container;
+  if (c.provider) out.provider = c.provider;
+  if (c.raw !== undefined) out.raw = c.raw;
+  return out;
+}
+
+function encodeGrounding(g: Grounding): { [key: string]: JSONValue } {
+  const citations = (g.citations ?? []).map((c): { [key: string]: JSONValue } => {
+    const out: { [key: string]: JSONValue } = { url: c.url };
+    if (c.title) out.title = c.title;
+    if (c.citedText) out.cited_text = c.citedText;
+    if (c.start) out.start = c.start;
+    if (c.end) out.end = c.end;
+    return out;
+  });
+  const out: { [key: string]: JSONValue } = { citations };
+  if (g.provider) out.provider = g.provider;
+  if (g.raw !== undefined) out.raw = g.raw;
+  return out;
+}
+
+function str(v: JSONValue | undefined): string | undefined {
+  return typeof v === "string" && v !== "" ? v : undefined;
+}
+
+function num(v: JSONValue | undefined): number | undefined {
+  return typeof v === "number" && v !== 0 ? v : undefined;
+}
+
+function decodeSources(v: JSONValue | undefined): Source[] | undefined {
+  if (!Array.isArray(v) || v.length === 0) return undefined;
+  return v.map((x) => {
+    const o = (x ?? {}) as { [key: string]: JSONValue };
+    const src: Source = { url: str(o.url) ?? "" };
+    const title = str(o.title);
+    if (title !== undefined) src.title = title;
+    return src;
+  });
+}
+
+function decodeProviderTool(o: { [key: string]: JSONValue } | undefined): ProviderToolContent | undefined {
+  if (o === undefined || o === null || typeof o !== "object") return undefined;
+  const c: ProviderToolContent = {};
+  const id = str(o.id);
+  if (id !== undefined) c.id = id;
+  const kind = str(o.kind);
+  if (kind !== undefined) c.kind = kind as ProviderToolKind;
+  const name = str(o.name);
+  if (name !== undefined) c.name = name;
+  if (o.input !== undefined) c.input = o.input;
+  const sources = decodeSources(o.sources);
+  if (sources !== undefined) c.sources = sources;
+  const output = str(o.output);
+  if (output !== undefined) c.output = output;
+  const error = str(o.error);
+  if (error !== undefined) c.error = error;
+  const container = str(o.container);
+  if (container !== undefined) c.container = container;
+  const provider = str(o.provider);
+  if (provider !== undefined) c.provider = provider;
+  if (o.raw !== undefined) c.raw = o.raw;
+  return c;
+}
+
+function decodeGrounding(o: { [key: string]: JSONValue } | undefined): Grounding | undefined {
+  if (o === undefined || o === null || typeof o !== "object") return undefined;
+  const citations = (Array.isArray(o.citations) ? o.citations : []).map((x) => {
+    const r = (x ?? {}) as { [key: string]: JSONValue };
+    const c: Citation = { url: str(r.url) ?? "" };
+    const title = str(r.title);
+    if (title !== undefined) c.title = title;
+    const cited = str(r.cited_text);
+    if (cited !== undefined) c.citedText = cited;
+    // A zero start is left out of the encoding; a span with an end starts at 0.
+    const end = num(r.end);
+    const start = num(r.start) ?? (end !== undefined ? 0 : undefined);
+    if (start !== undefined) c.start = start;
+    if (end !== undefined) c.end = end;
+    return c;
+  });
+  const g: Grounding = { citations };
+  const provider = str(o.provider);
+  if (provider !== undefined) g.provider = provider;
+  if (o.raw !== undefined) g.raw = o.raw;
+  return g;
 }
 
 function toBase64(data: Uint8Array): string {
@@ -177,7 +298,15 @@ function contentParts(content: readonly ContentPart[], withReasoning: boolean): 
   for (const p of content) {
     switch (p.type) {
       case ContentType.Text:
-        out.push(part({ type: "text", content: p.text ?? "" }));
+        out.push(part({ type: "text", content: p.text ?? "", ...(p.grounding ? { grounding: encodeGrounding(p.grounding) } : {}) }));
+        break;
+      case ContentType.ProviderToolCall:
+        out.push(part({ type: PART_PROVIDER_TOOL_CALL, ...(p.providerTool ? { provider_tool: encodeProviderTool(p.providerTool) } : {}) }));
+        break;
+      case ContentType.ProviderToolResult:
+        out.push(
+          part({ type: PART_PROVIDER_TOOL_RESULT, ...(p.providerTool ? { provider_tool: encodeProviderTool(p.providerTool) } : {}) }),
+        );
         break;
       case ContentType.Thinking:
         if (withReasoning) out.push(part({ type: "reasoning", content: p.text ?? "", signature: p.signature ?? "" }));
@@ -245,9 +374,23 @@ function fromParts(parts: readonly SemconvPart[]): { content: ContentPart[]; cal
   const calls: ToolCall[] = [];
   for (const p of parts) {
     switch (p.type) {
-      case "text":
-        content.push({ type: ContentType.Text, text: p.content ?? "" });
+      case "text": {
+        const text: ContentPart = { type: ContentType.Text, text: p.content ?? "" };
+        const grounding = decodeGrounding(p.grounding);
+        if (grounding !== undefined) text.grounding = grounding;
+        content.push(text);
         break;
+      }
+      case PART_PROVIDER_TOOL_CALL:
+      case PART_PROVIDER_TOOL_RESULT: {
+        const pt: ContentPart = {
+          type: p.type === PART_PROVIDER_TOOL_CALL ? ContentType.ProviderToolCall : ContentType.ProviderToolResult,
+        };
+        const providerTool = decodeProviderTool(p.provider_tool);
+        if (providerTool !== undefined) pt.providerTool = providerTool;
+        content.push(pt);
+        break;
+      }
       case "reasoning":
         content.push({ type: ContentType.Thinking, text: p.content ?? "", ...(p.signature ? { signature: p.signature } : {}) });
         break;

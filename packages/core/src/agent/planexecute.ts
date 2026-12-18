@@ -13,7 +13,7 @@
 import { END, Graph, type NodeFunc, type Router, type Runnable, START } from "../graph/index.ts";
 import { checkInput, checkOutput, type InputGuard, type OutputGuard } from "../guardrail/index.ts";
 import type { Provider } from "../provider/index.ts";
-import { assistantMessage, messageText, systemMessage, userMessage } from "../schema/index.ts";
+import { assistantMessage, messageText, type ProviderTool, systemMessage, userMessage } from "../schema/index.ts";
 import type { Registry } from "../tool/index.ts";
 import { type Config as ReActConfig, run as runReAct } from "./react.ts";
 
@@ -53,6 +53,13 @@ export interface PlanExecuteConfig {
   replannerModel?: string;
   /** Registry the executor sub-agent uses. Optional. */
   tools?: Registry;
+  /**
+   * Tools the provider runs itself, such as web search, on every model call of
+   * the executor sub-agent, as {@link ReActConfig.providerTools} does. The
+   * planner and replanner run without them. A step's result is the executor's
+   * text; the provider tool parts of its turns are not kept. Optional.
+   */
+  providerTools?: ProviderTool[];
   /** Caps plan/execute/replan cycles. Default 8. */
   maxIterations?: number;
   /** Caps the inner ReAct loop per step. Default 6. */
@@ -158,6 +165,7 @@ export function newPlanAndExecute(cfg: PlanExecuteConfig): Runnable<PlanExecuteS
       model: pick(cfg.executorModel, cfg.model),
       maxIterations: maxStep,
       ...(cfg.tools ? { tools: cfg.tools } : {}),
+      ...(cfg.providerTools && cfg.providerTools.length > 0 ? { providerTools: cfg.providerTools } : {}),
       // The executor's turns produce the text that lands in `past` and feeds
       // the replanner, so the output guards vet them. The input was already
       // vetted by the plan node and the executor prompt is built from it, so

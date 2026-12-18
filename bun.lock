@@ -41,6 +41,7 @@
         "@galdor/mcp": "workspace:*",
         "@galdor/provider-anthropic": "workspace:*",
         "@galdor/provider-bedrock": "workspace:*",
+        "@galdor/provider-deepseek": "workspace:*",
         "@galdor/provider-google": "workspace:*",
         "@galdor/provider-openai": "workspace:*",
         "@galdor/providerset": "workspace:*",
@@ -149,6 +150,13 @@
         "@galdor/core": "workspace:*",
       },
     },
+    "packages/provider-deepseek": {
+      "name": "@galdor/provider-deepseek",
+      "version": "0.7.0",
+      "dependencies": {
+        "@galdor/core": "workspace:*",
+      },
+    },
     "packages/provider-google": {
       "name": "@galdor/provider-google",
       "version": "0.7.0",
@@ -170,6 +178,7 @@
         "@galdor/core": "workspace:*",
         "@galdor/provider-anthropic": "workspace:*",
         "@galdor/provider-bedrock": "workspace:*",
+        "@galdor/provider-deepseek": "workspace:*",
         "@galdor/provider-google": "workspace:*",
         "@galdor/provider-openai": "workspace:*",
       },
@@ -286,6 +295,8 @@
     "@galdor/provider-anthropic": ["@galdor/provider-anthropic@workspace:packages/provider-anthropic"],
 
     "@galdor/provider-bedrock": ["@galdor/provider-bedrock@workspace:packages/provider-bedrock"],
+
+    "@galdor/provider-deepseek": ["@galdor/provider-deepseek@workspace:packages/provider-deepseek"],
 
     "@galdor/provider-google": ["@galdor/provider-google@workspace:packages/provider-google"],
 

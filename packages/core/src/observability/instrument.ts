@@ -41,6 +41,7 @@ import {
 import { type AnyTool, callIdFromContext, Registry } from "../tool/index.ts";
 import {
   AttrErrorType,
+  AttrGaldorProviderTools,
   AttrGaldorRunID,
   AttrGaldorSpanLabel,
   AttrGaldorStopReason,
@@ -48,6 +49,7 @@ import {
   AttrGaldorToolChoice,
   AttrGaldorToolInputSize,
   AttrGaldorToolOutputSize,
+  AttrGaldorUsageWebSearches,
   AttrGenAIAgentName,
   AttrGenAIInputMessages,
   AttrGenAIOperationName,
@@ -95,7 +97,8 @@ export interface InstrumentOptions {
   /**
    * Record content on the spans: the request messages
    * (`gen_ai.input.messages`), the response message (`gen_ai.output.messages`)
-   * and the tools offered (`gen_ai.tool.definitions`) on provider spans, and the
+   * the tools offered (`gen_ai.tool.definitions`) and the provider tools
+   * declared (`galdor.request.provider_tools`) on provider spans, and the
    * call's arguments and result (`gen_ai.tool.call.arguments`,
    * `gen_ai.tool.call.result`) on tool spans. Replay needs it. Off by default
    * because prompts frequently contain user PII, secrets or proprietary data.
@@ -192,11 +195,13 @@ function setResponseAttrs(span: Span, id: string, model: string, stop: StopReaso
   if (u && u.cacheReadTokens > 0) attrs[AttrGenAIUsageCacheReadInputTokens] = u.cacheReadTokens;
   if (u && u.cacheCreationTokens > 0) attrs[AttrGenAIUsageCacheWriteInputTokens] = u.cacheCreationTokens;
   if (u?.reasoningTokens !== undefined && u.reasoningTokens > 0) attrs[AttrGenAIUsageReasoningOutputTokens] = u.reasoningTokens;
+  if (u?.webSearches !== undefined && u.webSearches > 0) attrs[AttrGaldorUsageWebSearches] = u.webSearches;
   span.setAttributes(attrs);
 }
 
 /**
- * Records the request messages, the tools offered and the tool choice. Gated by
+ * Records the request messages, the tools offered, the tool choice and the
+ * provider tools. Gated by
  * the caller on `captureContent`. The reasoning of earlier assistant turns, sent
  * back in the messages, is recorded only with `withReasoning`.
  */
@@ -206,6 +211,9 @@ function captureRequestContent(span: Span, req: Request, withReasoning: boolean)
   const tools = encodeToolDefinitions(req.tools ?? []);
   if (tools !== "") span.setAttribute(AttrGenAIToolDefinitions, tools);
   if (req.toolChoice) span.setAttribute(AttrGaldorToolChoice, req.toolChoice);
+  if (req.providerTools !== undefined && req.providerTools.length > 0) {
+    span.setAttribute(AttrGaldorProviderTools, JSON.stringify(req.providerTools));
+  }
 }
 
 function isReasoning(p: ContentPart): boolean {
@@ -366,16 +374,22 @@ export function instrumentProvider(inner: Provider, tracer: Tracer, opts: Instru
       let ended = false;
 
       const assembledMessage = (): Message => {
-        if (stopMsg !== undefined) return stopMsg;
-        const content: ContentPart[] = [...thinking];
-        if (text !== "") content.push({ type: ContentType.Text, text });
-        const msg: Message = { role: Role.Assistant, content };
         const calls: ToolCall[] = toolOrder.map((tid) => {
           const tb = tools.get(tid)!;
           const tc: ToolCall = { id: tb.id, name: tb.name, arguments: parseArguments(tb.args) };
           if (tb.signature !== "") tc.signature = tb.signature;
           return tc;
         });
+        if (stopMsg !== undefined) {
+          // Adapters that assemble the terminal message (a reply with provider
+          // tool parts or citations) leave the function calls to the deltas,
+          // as collectStream reads them; record them with the message.
+          if ((stopMsg.toolCalls?.length ?? 0) === 0 && calls.length > 0) return { ...stopMsg, toolCalls: calls };
+          return stopMsg;
+        }
+        const content: ContentPart[] = [...thinking];
+        if (text !== "") content.push({ type: ContentType.Text, text });
+        const msg: Message = { role: Role.Assistant, content };
         if (calls.length > 0) msg.toolCalls = calls;
         return msg;
       };

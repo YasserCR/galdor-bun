@@ -15,7 +15,19 @@
  */
 
 import type { RunContext } from "../runtime/context.ts";
-import { ContentType, type Message, Role, type StopReason, type ToolCall, type ToolDef, textPart, type Usage } from "../schema/index.ts";
+import {
+  type ContentPart,
+  ContentType,
+  isProviderToolPart,
+  type Message,
+  type ProviderTool,
+  Role,
+  type StopReason,
+  type ToolCall,
+  type ToolDef,
+  textPart,
+  type Usage,
+} from "../schema/index.ts";
 
 export type { RunContext } from "../runtime/context.ts";
 export * from "./errors.ts";
@@ -77,6 +89,16 @@ export interface Request {
   tools?: ToolDef[];
   /** Constrains whether and how the model may use the supplied {@link Request.tools}. */
   toolChoice?: ToolChoice;
+  /**
+   * Tools the provider runs itself, such as web search. The model decides when
+   * to use them; their calls and results come back as provider tool parts of
+   * the reply message, which must go back unchanged on the next request, with
+   * the same `providerTools`. Honored when the provider advertises
+   * {@link Capabilities.providerTools}; an adapter rejects a kind its provider
+   * does not offer with an `UnsupportedError`. {@link Request.toolChoice}
+   * applies to {@link Request.tools} only.
+   */
+  providerTools?: ProviderTool[];
   /** Sampling temperature. */
   temperature?: number;
   /** Nucleus-sampling probability mass. */
@@ -131,6 +153,13 @@ export interface Capabilities {
   visionInput: boolean;
   /** Whether reasoning / thinking can be requested. */
   reasoning: boolean;
+  /**
+   * Whether {@link Request.providerTools} is honored for at least one kind.
+   * Which kinds, and on which models, is the provider's to say: the adapter
+   * rejects a kind it cannot map, and the provider a model that does not offer
+   * it. Absent means `false`.
+   */
+  providerTools?: boolean;
   /** Maximum context window, in tokens. */
   maxContextTokens: number;
 }
@@ -183,7 +212,14 @@ export interface Event {
   stopReason?: StopReason;
   /** Set on MessageStart (initial estimate) and MessageStop (final). */
   usage?: Usage;
-  /** Assembled assistant message, optionally set on MessageStop. */
+  /**
+   * Assembled assistant message, optionally set on MessageStop. Consumers that
+   * build their own buffer (e.g. via {@link collectStream}) may ignore it and
+   * rely on the accumulated deltas, except when it holds provider tool parts or
+   * grounded text: then its content is the reply's full content, in the
+   * provider's order, and {@link collectStream} takes it as is. An adapter that
+   * streams provider tools must set it so.
+   */
   message?: Message;
   /** Set on MessageStart. */
   model?: string;
@@ -228,7 +264,12 @@ const emptyUsage = (): Usage => ({
 });
 
 const isEmptyUsage = (u: Usage): boolean =>
-  u.inputTokens === 0 && u.outputTokens === 0 && u.cacheCreationTokens === 0 && u.cacheReadTokens === 0 && !u.reasoningTokens;
+  u.inputTokens === 0 &&
+  u.outputTokens === 0 &&
+  u.cacheCreationTokens === 0 &&
+  u.cacheReadTokens === 0 &&
+  !u.reasoningTokens &&
+  !u.webSearches;
 
 interface ToolBuilder {
   id: string;
@@ -243,7 +284,9 @@ interface ToolBuilder {
  * Acts as the bridge between streaming and non-streaming consumers:
  * concatenates content deltas, joins tool-call deltas by id (preserving
  * first-seen order), and places any thinking parts from the terminal message
- * ahead of the answer text.
+ * ahead of the answer text. When the terminal message holds provider tool
+ * parts or cited text (a part with `grounding`), its content is used as is
+ * instead, so the parts keep the provider's order and their citations.
  *
  * @param stream - The event stream to drain, typically from {@link Provider.stream}.
  * @returns The fully assembled response.
@@ -263,6 +306,7 @@ export async function collectStream(stream: AsyncIterable<Event>): Promise<Respo
   let model = "";
   let id = "";
   const thinking: Message["content"] = [];
+  let structured: ContentPart[] | undefined;
 
   for await (const ev of stream) {
     switch (ev.type) {
@@ -297,13 +341,25 @@ export async function collectStream(stream: AsyncIterable<Event>): Promise<Respo
           for (const part of ev.message.content) {
             if (part.type === ContentType.Thinking || part.type === ContentType.RedactedThinking) thinking.push(part);
           }
+          // A reply with provider tool parts or cited text must keep its parts
+          // as the provider ordered them, citations attached, to go back to
+          // the provider unchanged: take the adapter's assembled content
+          // instead of rebuilding it from the deltas.
+          if (hasStructuredContent(ev.message.content)) structured = ev.message.content;
         }
         break;
     }
   }
 
-  const content: Message["content"] = [...thinking];
-  if (text !== "") content.push(textPart(text));
+  let content: Message["content"];
+  if (structured !== undefined) {
+    content = structured;
+  } else {
+    // Thinking parts precede the text answer, matching how providers order an
+    // assistant turn that carries both.
+    content = [...thinking];
+    if (text !== "") content.push(textPart(text));
+  }
 
   const toolCalls: ToolCall[] = toolOrder.map((id) => {
     const tb = toolByID.get(id)!;
@@ -318,6 +374,11 @@ export async function collectStream(stream: AsyncIterable<Event>): Promise<Respo
   const res: Response = { message, stopReason, usage, model };
   if (id !== "") res.id = id;
   return res;
+}
+
+/** Reports whether `content` holds a provider tool part or a text part with citations. */
+function hasStructuredContent(content: ContentPart[]): boolean {
+  return content.some((p) => isProviderToolPart(p) || p.grounding !== undefined);
 }
 
 // ── Opt-in helpers ─────────────────────────────────────────────────────────────

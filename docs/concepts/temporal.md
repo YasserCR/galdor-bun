@@ -35,6 +35,7 @@ interface Input {
   maxTokens?: number;
   stopSequences?: string[];
   forceToolUse?: boolean;
+  providerTools?: ProviderTool[]; // web search, fetch, code the provider runs
   approvalTools?: string[];      // tools whose calls wait for a decision
   compact?: boolean;             // run the compaction activity before each model call
 }
@@ -150,6 +151,8 @@ Fields you leave out of `modelActivity` keep their defaults: a 2-minute `startTo
 ### 5. Long runs
 
 Every model call carries the whole conversation, and Temporal caps a payload at 2 MB by default. For long runs, set `ActivitiesConfig.compact` and `Input.compact` so the conversation is shortened before each model call, or configure a payload codec with external storage on the client and worker.
+
+`providerTools` declares tools the provider runs on its own servers, such as web search, on every model call. When the provider pauses a long turn (`StopReason.PauseTurn`), the workflow sends the conversation back so the model continues; each continuation counts toward `maxIterations`. See [Provider tools](provider-tools.md).
 
 When the server suggests it, the workflow continues as new after a tool turn, carrying the conversation, usage, iteration count and decisions, so its history stays short. `handle.result()` follows the new runs.
 

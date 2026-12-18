@@ -1014,7 +1014,7 @@ async function resolveBlockProvider(block: Record<string, unknown>): Promise<imp
   const baseURL = yStr(block.base_url);
   const region = yStr(block.region);
   // Delegate construction to providerset so agent blocks can name any native
-  // adapter (anthropic/openai/google/bedrock) or an OpenAI-compatible alias.
+  // adapter (anthropic/openai/google/bedrock/deepseek) or an OpenAI-compatible alias.
   const { newProvider } = await import("@galdor/providerset");
   try {
     return newProvider({

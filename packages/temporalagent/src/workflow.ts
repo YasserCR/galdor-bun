@@ -139,6 +139,9 @@ async function run(input: Input, model: AgentActivities, tools: AgentActivities,
     ...extra,
   });
 
+  // pausedText keeps the text of the paused replies of the current turn, so
+  // finalText holds the whole turn's answer.
+  let pausedText = "";
   for (;;) {
     const calls = pending(st.messages);
     if (calls.length > 0) {
@@ -154,7 +157,7 @@ async function run(input: Input, model: AgentActivities, tools: AgentActivities,
     }
 
     if ((st.tokenBudget ?? 0) > 0 && st.usage.inputTokens + st.usage.outputTokens >= (st.tokenBudget ?? 0)) {
-      return result({ stoppedAtBudget: true });
+      return result({ stoppedAtBudget: true, finalText: pausedText });
     }
     if (st.compact) st.messages = await model[CompactActivity](st.messages);
 
@@ -164,11 +167,21 @@ async function run(input: Input, model: AgentActivities, tools: AgentActivities,
     if (st.maxTokens !== undefined) req.maxTokens = st.maxTokens;
     if (st.stopSequences !== undefined) req.stopSequences = st.stopSequences;
     if (st.forceToolUse) req.forceToolUse = true;
+    if (st.providerTools !== undefined && st.providerTools.length > 0) req.providerTools = st.providerTools;
     const out = await model[GenerateActivity](req);
     st.messages = [...st.messages, out.message];
     st.usage = usageAdd(st.usage, out.usage);
     st.iterations++;
-    if ((out.message.toolCalls ?? []).length === 0) return result({ finalText: text(out.message) });
+    const noCalls = (out.message.toolCalls ?? []).length === 0;
+    if (out.stopReason === "pause_turn" && noCalls) {
+      // A paused turn continues when the provider gets the conversation back
+      // with the paused reply appended.
+      pausedText += text(out.message);
+      if (st.iterations >= maxIter) return result({ stoppedAtIterationCap: true, finalText: pausedText });
+      continue;
+    }
+    if (noCalls) return result({ finalText: pausedText + text(out.message) });
+    pausedText = "";
   }
 }
 
@@ -240,6 +253,7 @@ function emptyUsage(): Usage {
   return { inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0 };
 }
 
+/** The same sum as `usageAdd` in `@galdor/core/schema`, which the workflow sandbox does not load. */
 function usageAdd(a: Usage, b: Usage): Usage {
   const out: Usage = {
     inputTokens: a.inputTokens + b.inputTokens,
@@ -249,6 +263,9 @@ function usageAdd(a: Usage, b: Usage): Usage {
   };
   if (a.reasoningTokens !== undefined || b.reasoningTokens !== undefined) {
     out.reasoningTokens = (a.reasoningTokens ?? 0) + (b.reasoningTokens ?? 0);
+  }
+  if (a.webSearches !== undefined || b.webSearches !== undefined) {
+    out.webSearches = (a.webSearches ?? 0) + (b.webSearches ?? 0);
   }
   return out;
 }

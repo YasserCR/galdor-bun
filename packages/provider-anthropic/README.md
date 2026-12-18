@@ -6,7 +6,7 @@ adapter for [galdor](https://github.com/YasserCR/galdor-bun). Implements the cor
 
 Covers generate + streaming, tool calling, structured output, vision, extended
 thinking (including signature round-trips and redacted thinking), prompt caching,
-the typed error taxonomy with `Retry-After`, cancellation, and a stream-safe
+web search, web fetch and code execution as provider tools, the typed error taxonomy with `Retry-After`, cancellation, and a stream-safe
 header timeout (60 s default).
 
 **[Documentation: provider](https://github.com/YasserCR/galdor-bun/blob/main/docs/concepts/provider.md)** · [Quickstart](https://github.com/YasserCR/galdor-bun/blob/main/docs/quickstart.md)
@@ -70,7 +70,20 @@ Pass `tools`, `toolChoice`, `responseFormat`, `reasoning`, and message
   reply text, and tools and reasoning can be used in the same request. On other
   models it is sent as a single forced tool, which replaces any `tools` on the
   request and can't be combined with reasoning on Haiku 4.5, Opus 4.5 and older
-  models.
+  models. `providerTools` stay declared, so a history that used them is
+  accepted, but the forced call keeps them from running in that request.
+- Web search, web fetch and code execution run as provider tools:
+  `providerTools: [{ kind: ProviderToolKind.WebSearch }]` sends
+  `web_search_20250305`, `ProviderToolKind.WebFetch` sends
+  `web_fetch_20250910`, and `ProviderToolKind.CodeExecution` sends
+  `code_execution_20250825`; set `native` to another declaration for another
+  version or for options such as `max_uses`. Calls and results come back as
+  `provider_tool_call` and `provider_tool_result` parts and go back unchanged
+  when the response message is appended to the history; citations come back as
+  the text part's `grounding`. Streamed, they ride the terminal message-stop
+  event, whose message holds the whole reply in order. `pause_turn` maps to
+  `StopReason.PauseTurn`, the reply's code-execution container is reused on the
+  next request, and `usage.webSearches` counts the searches.
 - `Response.id` (and `responseId` on the stream's start event) carries the
   Messages API message ID.
 

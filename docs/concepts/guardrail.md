@@ -99,10 +99,11 @@ How the judge decides:
 
 - **It sees the whole message.** Content parts are forwarded as they are, so a vision-capable judge model can vet image parts too, and tool calls are rendered into the prompt, so content placed in tool arguments is vetted alongside the prose.
 - **Nothing to judge, no call.** A message with no content and no tool calls passes without a model call.
-- **Parsing is negation-aware.** `Not allowed`, `Don't allow it` or `Disallowed` never read as an allow.
+- **A verdict on the last line wins.** A judge that explains itself before answering is read by its last line: when that line holds only the verdict (`ALLOW`, `**BLOCK**`, `Verdict: BLOCK`), the verdict is used, whatever the explanation says.
+- **Parsing is otherwise negation-aware.** Any other reply is read word by word, and `Not allowed`, `Don't allow it` or `Disallowed` never read as an allow.
 - **It fails closed.** A reply that isn't a clear `ALLOW` or `BLOCK` blocks the message. Both a `BLOCK` vote and a fail-closed reply throw `JudgeBlockedError`; on a fail-closed reply its `reply` field holds what the judge said.
 - **An outage is not a verdict.** If the judge's provider call fails — or the judge has no provider or model — the run still stops, but with a `GuardEvalError` instead of a block.
-- **Running out of tokens is not a verdict either.** `maxTokens` counts the judge's reasoning, which models that think by default spend before the one-word reply. A judge that hits the cap before it gives a clear verdict, with or without some text first, throws a `GuardEvalError` whose message names `maxTokens`, not a block; a verdict given before the cut stands.
+- **Running out of tokens is not a verdict either.** `maxTokens` counts the judge's reasoning, which models that think by default spend before the one-word reply. A judge that hits the cap before it gives a clear verdict, with or without some text first, throws a `GuardEvalError` whose message names `maxTokens`, not a block; a verdict on a line the judge finished before the cut stands, while a verdict word in the sentence the cut stopped does not.
 
 ## What you catch
 

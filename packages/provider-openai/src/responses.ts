@@ -27,6 +27,7 @@ import {
 } from "@galdor/core/schema";
 import { imageToURL, invalidRequest, parseArguments, toolChoiceToWire } from "./convert.ts";
 import { errorCodeText, kindForType } from "./errors.ts";
+import { builtinItem, builtinTools, hasBuiltinContent, type NativeTool, orderedContent } from "./providertools.ts";
 
 /** Selects which OpenAI endpoint an `OpenAIProvider` talks to. */
 export const API = {
@@ -56,6 +57,8 @@ export interface RespContent {
   text?: string;
   image_url?: string;
   refusal?: string;
+  /** An output_text's citations, as the API sent them. */
+  annotations?: unknown[];
 }
 
 /**
@@ -77,6 +80,8 @@ export interface RespItem {
   /** reasoning. The summary is always sent, even empty: the API requires it. */
   summary?: RespSummary[];
   encrypted_content?: string;
+  /** Built-in tool items (web_search_call, code_interpreter_call) carry more fields, kept as sent. */
+  [key: string]: unknown;
 }
 
 interface RespTool {
@@ -100,7 +105,8 @@ export interface RespRequest {
   max_output_tokens?: number;
   temperature?: number;
   top_p?: number;
-  tools?: RespTool[];
+  /** Function tools, then built-in tool declarations sent as is. */
+  tools?: (RespTool | NativeTool)[];
   tool_choice?: string;
   text?: { format: RespFormat };
   reasoning?: { effort?: string; summary?: string };
@@ -153,9 +159,11 @@ export function reasons(model: string): boolean {
  * Translate a galdor {@link Request} into the Responses API wire shape.
  *
  * Messages become input items (an assistant turn can become several: its
- * encrypted reasoning, its text, then one `function_call` per tool call), the
- * token cap goes as `max_output_tokens`, and the encrypted reasoning is always
- * requested back. With reasoning on, the effort is sent (default `medium`) with
+ * encrypted reasoning, its text and the built-in tool items it produced, in
+ * order, then one `function_call` per tool call), the token cap goes as
+ * `max_output_tokens`, and a reasoning model's encrypted reasoning is requested
+ * back. Provider tools are declared after the function tools, and the output
+ * they need (search sources, code output) is requested back too. With reasoning on, the effort is sent (default `medium`) with
  * an `auto` summary, and `temperature` / `top_p` are dropped: reasoning models
  * reject them.
  *
@@ -163,7 +171,10 @@ export function reasons(model: string): boolean {
  * @param stream - When true, request a streamed response.
  * @returns The wire-ready {@link RespRequest}.
  * @throws {InvalidRequestError} When `req.model` is empty, stop sequences are
- * set (the Responses API has none), or a message cannot be lowered.
+ * set (the Responses API has none), a message cannot be lowered, or a provider
+ * tool has no kind or an invalid `native` declaration.
+ * @throws {UnsupportedError} When a provider tool's kind has no Responses tool
+ * (web fetch) and no `native` declaration is given.
  */
 export function buildResponsesRequest(req: Request, stream: boolean): RespRequest {
   if (req.model === "") throw invalidRequest("openai: model is required");
@@ -194,6 +205,9 @@ export function buildResponsesRequest(req: Request, stream: boolean): RespReques
       parameters: t.schema,
     }));
   }
+  const builtin = builtinTools(req.providerTools);
+  if (builtin.tools.length > 0) out.tools = [...(out.tools ?? []), ...builtin.tools];
+  if (builtin.include.length > 0) out.include = [...(out.include ?? []), ...builtin.include];
   const tc = toolChoiceToWire(req.toolChoice);
   if (tc) out.tool_choice = tc;
 
@@ -231,13 +245,28 @@ function messageToItems(m: Message): RespItem[] {
     case Role.Assistant: {
       const items: RespItem[] = [];
       let text = "";
+      // Sends the text gathered so far as one assistant message, so text and
+      // the items around it keep their order.
+      const flush = () => {
+        if (text === "") return;
+        items.push({ role: "assistant", content: text });
+        text = "";
+      };
       for (const p of m.content) {
         if (p.type === ContentType.Text) {
           text += p.text ?? "";
+        } else if (p.type === ContentType.ProviderToolCall || p.type === ContentType.ProviderToolResult) {
+          // Only items this API produced go back; another API's are left out.
+          const it = builtinItem(p);
+          if (it) {
+            flush();
+            items.push(it);
+          }
         } else if (p.type === ContentType.Thinking) {
           // Only reasoning this API produced can be replayed: it carries the
           // encrypted content as its signature.
           if (!p.signature) continue;
+          flush();
           items.push({
             type: "reasoning",
             summary: p.text ? [{ type: "summary_text", text: p.text }] : [],
@@ -245,7 +274,7 @@ function messageToItems(m: Message): RespItem[] {
           });
         }
       }
-      if (text !== "") items.push({ role: "assistant", content: text });
+      flush();
       for (const tc of m.toolCalls ?? []) {
         items.push({ type: "function_call", call_id: tc.id, name: tc.name, arguments: stringifyArguments(tc.arguments) });
       }
@@ -291,7 +320,10 @@ function inputContent(parts: ContentPart[]): string | RespContent[] {
 /**
  * Collapse a Responses API response into a galdor {@link Response}: reasoning
  * items become signed thinking parts, the text of every message item becomes one
- * text part after them, and function calls become tool calls.
+ * text part after them, and function calls become tool calls. A reply with
+ * built-in tool items or citations keeps each part in output order instead:
+ * reasoning, provider tool parts and each `output_text` as its own part, with
+ * its citations as grounding.
  *
  * @param r - The decoded wire response.
  * @returns The galdor response, without `providerRaw`.
@@ -301,7 +333,10 @@ export function responseFromResponses(r: RespResponse): Response {
   let refused = false;
   let text = "";
   const toolCalls: ToolCall[] = [];
+  const structured = hasBuiltinContent(r.output);
+  if (structured) ({ content: message.content, refused } = orderedContent(r.output));
   for (const it of r.output ?? []) {
+    if (structured && it.type !== "function_call") continue;
     switch (it.type) {
       case "reasoning": {
         const p = reasoningPart(it);

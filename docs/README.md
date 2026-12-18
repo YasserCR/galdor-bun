@@ -19,6 +19,7 @@ One page per idea. Each covers what it's for, the API you'll actually type, and 
 
 - [Schema](concepts/schema.md) — messages, content parts, tool calls, usage; the vocabulary everything speaks.
 - [Structured output](concepts/structured-output.md) — a schema in, a typed value out, on backends with or without JSON mode.
+- [Provider tools](concepts/provider-tools.md) — web search, URL fetch and code execution run by the provider, with cited answers.
 
 **Knowledge**
 

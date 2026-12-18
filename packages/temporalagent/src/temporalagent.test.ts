@@ -8,7 +8,16 @@ import { randomUUID } from "node:crypto";
 import { window } from "@galdor/core/compact";
 import { defineOutputGuard } from "@galdor/core/guardrail";
 import { AuthError, type Capabilities, type Provider, type Request, type Response, TransientError } from "@galdor/core/provider";
-import { assistantMessage, type Message, messageText, type ToolCall, userMessage } from "@galdor/core/schema";
+import {
+  assistantMessage,
+  type Message,
+  messageText,
+  ProviderToolKind,
+  providerToolCallPart,
+  providerToolResultPart,
+  type ToolCall,
+  userMessage,
+} from "@galdor/core/schema";
 import { defineTool, Registry } from "@galdor/core/tool";
 import { WorkflowContinuedAsNewError, WorkflowFailedError, WorkflowUpdateFailedError } from "@temporalio/client";
 import { ActivityFailure, ApplicationFailure, TimeoutFailure, TimeoutType } from "@temporalio/common";
@@ -58,6 +67,7 @@ class Scripted implements Provider {
     public plan: Message[],
     public err?: unknown,
     public delayMs = 0,
+    public stops: string[] = [],
   ) {}
   name(): string {
     return "scripted";
@@ -71,6 +81,7 @@ class Scripted implements Provider {
       visionInput: false,
       reasoning: false,
       maxContextTokens: 8192,
+      providerTools: true,
     };
   }
   async generate(req: Request): Promise<Response> {
@@ -82,8 +93,14 @@ class Scripted implements Provider {
     if (!m) throw new Error("plan exhausted");
     return {
       message: m,
-      usage: { inputTokens: 10, outputTokens: 5, cacheCreationTokens: 0, cacheReadTokens: 0 },
-      stopReason: "end_turn",
+      usage: {
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        ...(this.stops.length > 0 ? { webSearches: 1 } : {}),
+      },
+      stopReason: (this.stops[this.calls - 1] ?? "end_turn") as Response["stopReason"],
       model: "m",
     };
   }
@@ -170,6 +187,61 @@ describe.skipIf(skipReason !== "")("temporalagent", () => {
       expect(messageText(r.messages[3]!)).toContain("over the limit");
       expect(p.reqs[0]?.tools?.length).toBe(1);
       expect(p.reqs[0]?.toolChoice).toBe("auto");
+    },
+    TIMEOUT,
+  );
+
+  const searchReply = (text: string, id: string): Message => ({
+    role: "assistant",
+    content: [
+      providerToolCallPart({
+        id,
+        kind: ProviderToolKind.WebSearch,
+        name: "web_search",
+        input: { query: "go" },
+        raw: { type: "server_tool_use" },
+      }),
+      providerToolResultPart({ id, kind: ProviderToolKind.WebSearch, name: "web_search", sources: [{ url: "https://go.dev" }] }),
+      { type: "text", text, grounding: { citations: [{ url: "https://go.dev", start: 0, end: 2 }] } },
+    ],
+  });
+
+  test(
+    "provider tools reach every call and a paused turn is resumed",
+    async () => {
+      const p = new Scripted([searchReply("Go 1.27 ", "s1"), searchReply("is out.", "s2")], undefined, 0, ["pause_turn", "end_turn"]);
+      const r = await withWorker(p, (q) => execute(q, { ...input("latest go?"), providerTools: [{ kind: ProviderToolKind.WebSearch }] }));
+      expect(r.finalText).toBe("Go 1.27 is out.");
+      expect(r.iterations).toBe(2);
+      expect(r.stoppedAtIterationCap).toBe(false);
+      expect(r.usage.webSearches).toBe(2);
+      expect(p.reqs.map((q) => q.providerTools?.length)).toEqual([1, 1]);
+      expect(p.reqs[1]!.messages[1]).toEqual(searchReply("Go 1.27 ", "s1"));
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a paused turn stops at the iteration cap",
+    async () => {
+      const p = new Scripted([searchReply("one ", "s1"), searchReply("two ", "s2")], undefined, 0, ["pause_turn", "pause_turn"]);
+      const r = await withWorker(p, (q) =>
+        execute(q, { ...input("q"), maxIterations: 2, providerTools: [{ kind: ProviderToolKind.WebSearch }] }),
+      );
+      expect(r.stoppedAtIterationCap).toBe(true);
+      expect(r.finalText).toBe("one two ");
+      expect(p.calls).toBe(2);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "forceToolUse forces the first turn only",
+    async () => {
+      const p = new Scripted([calls(refund("a", 30)), assistantMessage("Refunded 30.")]);
+      const r = await withWorker(p, (q) => execute(q, { ...input("refund"), forceToolUse: true }));
+      expect(r.finalText).toBe("Refunded 30.");
+      expect(p.reqs.map((q) => q.toolChoice)).toEqual(["required", "auto"]);
     },
     TIMEOUT,
   );

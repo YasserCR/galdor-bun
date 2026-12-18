@@ -64,6 +64,17 @@ export const ContentType = {
   Image: "image",
   Thinking: "thinking",
   RedactedThinking: "redacted_thinking",
+  /**
+   * A call the model made to a provider tool (see {@link ProviderTool}), which
+   * the provider ran itself. The call is in {@link ContentPart.providerTool}.
+   * {@link messageText} ignores it.
+   */
+  ProviderToolCall: "provider_tool_call",
+  /**
+   * What a provider tool returned. The result is in
+   * {@link ContentPart.providerTool}. {@link messageText} ignores it.
+   */
+  ProviderToolResult: "provider_tool_result",
 } as const;
 /** Union of the valid content-type string values. */
 export type ContentType = (typeof ContentType)[keyof typeof ContentType];
@@ -99,6 +110,160 @@ export interface ContentPart {
   image?: ImageContent;
   /** Cryptographic signature attached to a provider-issued thinking block. */
   signature?: string;
+  /**
+   * The provider tool's call or result, on {@link ContentType.ProviderToolCall}
+   * and {@link ContentType.ProviderToolResult} parts.
+   */
+  providerTool?: ProviderToolContent;
+  /**
+   * The sources a provider cited for this text, on a text part that a provider
+   * tool such as web search fed. Absent for text without citations.
+   */
+  grounding?: Grounding;
+}
+
+// ── Provider tools ─────────────────────────────────────────────────────────────
+
+/**
+ * A kind of tool that the model provider runs on its own servers: Anthropic
+ * calls them server tools, OpenAI built-in tools, and Gemini grounding and code
+ * execution tools. The caller only declares the tool; the provider decides when
+ * to run it, runs it, and returns what it did alongside the reply.
+ */
+export const ProviderToolKind = {
+  /** Searches the web and grounds the reply in the results, citing them. */
+  WebSearch: "web_search",
+  /** Reads the pages at URLs the conversation mentions or a search returned. */
+  WebFetch: "web_fetch",
+  /** Runs code the model writes in a sandbox the provider hosts. */
+  CodeExecution: "code_execution",
+} as const;
+/** Union of the valid provider-tool kinds. */
+export type ProviderToolKind = (typeof ProviderToolKind)[keyof typeof ProviderToolKind];
+
+/**
+ * A provider tool declared on a request. `kind` alone selects the adapter's
+ * default declaration for that kind. `native` replaces it with the provider's
+ * own declaration, to choose a tool version or set options galdor does not
+ * model, such as domain lists, a cap on uses or the user's location.
+ */
+export interface ProviderTool {
+  /**
+   * The kind of tool. Required, also with `native`: the adapter uses it to
+   * recognize the tool's calls and results.
+   */
+  kind: ProviderToolKind;
+  /**
+   * The tool's declaration in the provider's wire format, a JSON object sent as
+   * is in place of the adapter's default. Specific to one provider API.
+   */
+  native?: { [key: string]: JSONValue };
+}
+
+/**
+ * What a provider tool did during a reply: a call
+ * ({@link ContentType.ProviderToolCall}) or its result
+ * ({@link ContentType.ProviderToolResult}). The caller does not execute or
+ * answer either; they are part of the assistant's turn and go back to the same
+ * provider unchanged on the next request.
+ */
+export interface ProviderToolContent {
+  /** Pairs a call with its result. */
+  id?: string;
+  /** The kind of tool, or absent when the provider ran a tool galdor has no kind for. */
+  kind?: ProviderToolKind;
+  /** The provider's own name for the tool, such as `"web_search"`, `"google_search"` or `"deepseek_web_search"`. */
+  name?: string;
+  /** The call's arguments: the query, the URL or the code. Set on calls. */
+  input?: JSONValue;
+  /** The pages a search or fetch returned. Set on results. */
+  sources?: Source[];
+  /** The text a code execution printed. Set on results. */
+  output?: string;
+  /** The provider's error code when the tool failed, such as `"max_uses_exceeded"`. Set on results. */
+  error?: string;
+  /**
+   * The sandbox a code execution ran in, when the provider keeps one across
+   * requests. The adapter sends it back so later code sees the files and state
+   * earlier code left. Set on code execution calls and results.
+   */
+  container?: string;
+  /**
+   * The API that produced this content, such as `"anthropic"` or `"google"`. An
+   * adapter sends {@link ProviderToolContent.raw} back only to the API it names,
+   * and leaves out content another API produced.
+   */
+  provider?: string;
+  /**
+   * The content in that API's own wire format, which it may require back
+   * verbatim (it can hold encrypted page content).
+   */
+  raw?: JSONValue;
+}
+
+/** A page a provider tool returned. */
+export interface Source {
+  url: string;
+  title?: string;
+}
+
+/**
+ * The sources a provider cited for a text part, after a provider tool such as
+ * web search fed them into the reply.
+ */
+export interface Grounding {
+  /** The cited sources, in the order the provider gave them. */
+  citations: Citation[];
+  /** The API that produced the citations; see {@link ProviderToolContent.provider}. */
+  provider?: string;
+  /** The citations in that API's own wire format, which it may require back verbatim. */
+  raw?: JSONValue;
+}
+
+/** One source behind a text part. */
+export interface Citation {
+  url: string;
+  title?: string;
+  /** The passage of the source the text relies on, when the provider reports it. */
+  citedText?: string;
+  /**
+   * Start of the span of the part's text the source backs, as a string index
+   * (UTF-16 code units), so `text.slice(start, end)` is the span. `start` and
+   * `end` both absent or both 0 mean the source backs the whole part.
+   */
+  start?: number;
+  /** End of the span, exclusive; see {@link Citation.start}. */
+  end?: number;
+}
+
+/**
+ * Build a part recording a provider tool call.
+ *
+ * @param c - The call.
+ * @returns A content part of type {@link ContentType.ProviderToolCall}.
+ */
+export function providerToolCallPart(c: ProviderToolContent): ContentPart {
+  return { type: ContentType.ProviderToolCall, providerTool: c };
+}
+
+/**
+ * Build a part recording a provider tool's result.
+ *
+ * @param c - The result.
+ * @returns A content part of type {@link ContentType.ProviderToolResult}.
+ */
+export function providerToolResultPart(c: ProviderToolContent): ContentPart {
+  return { type: ContentType.ProviderToolResult, providerTool: c };
+}
+
+/**
+ * Report whether a part records a provider tool's call or result.
+ *
+ * @param p - The part to test.
+ * @returns `true` for {@link ContentType.ProviderToolCall} and {@link ContentType.ProviderToolResult} parts.
+ */
+export function isProviderToolPart(p: ContentPart): boolean {
+  return p.type === ContentType.ProviderToolCall || p.type === ContentType.ProviderToolResult;
 }
 
 /**
@@ -306,6 +471,12 @@ export interface Usage {
    * (OpenAI, Google); absent otherwise.
    */
   reasoningTokens?: number;
+  /**
+   * Web searches a provider tool ran for this reply, as the provider reports
+   * them; providers bill them apart from tokens. Absent when no search ran or
+   * the provider does not count them.
+   */
+  webSearches?: number;
 }
 
 /**
@@ -339,6 +510,9 @@ export function usageAdd(a: Usage, b: Usage): Usage {
   if (a.reasoningTokens !== undefined || b.reasoningTokens !== undefined) {
     out.reasoningTokens = (a.reasoningTokens ?? 0) + (b.reasoningTokens ?? 0);
   }
+  if (a.webSearches !== undefined || b.webSearches !== undefined) {
+    out.webSearches = (a.webSearches ?? 0) + (b.webSearches ?? 0);
+  }
   return out;
 }
 
@@ -352,6 +526,13 @@ export const StopReason = {
   ToolUse: "tool_use",
   StopSequence: "stop_sequence",
   Refusal: "refusal",
+  /**
+   * The provider paused a long turn in which it was running provider tools. The
+   * turn is not over: send the conversation back with this reply appended, and
+   * the same provider tools, to let the model continue. The ReAct agent does so
+   * itself.
+   */
+  PauseTurn: "pause_turn",
   Error: "error",
 } as const;
 /** Union of the valid stop-reason string values. */

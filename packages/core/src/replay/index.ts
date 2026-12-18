@@ -20,7 +20,8 @@
  *  - Or build a `RecordedCall[]` by hand for unit tests.
  *
  * Implementation notes:
- *  - The fingerprint folds in model + prompt messages + tools + tool-choice and
+ *  - The fingerprint folds in model + prompt messages + tools + tool-choice
+ *    (+ provider tools, when the request declares any) and
  *    SHA-256s a canonical JSON encoding: object keys are sorted recursively and
  *    absent optional fields are normalized away so an unset and an empty/zero
  *    field hash identically, regardless of how the value was built.
@@ -44,8 +45,10 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import {
+  AttrGaldorProviderTools,
   AttrGaldorStopReason,
   AttrGaldorToolChoice,
+  AttrGaldorUsageWebSearches,
   AttrGenAIInputMessages,
   AttrGenAIOutputMessages,
   AttrGenAIRequestModel,
@@ -75,8 +78,11 @@ import {
 import {
   type ContentPart,
   ContentType,
+  type Grounding,
   type ImageContent,
   type Message,
+  type ProviderTool,
+  type ProviderToolContent,
   type StopReason,
   type ToolCall,
   type ToolDef,
@@ -112,6 +118,12 @@ export interface RecordedCall {
   tools?: ToolDef[];
   /** Tool-choice constraint the recorded request carried. Folded into the fingerprint. */
   toolChoice?: ToolChoice;
+  /**
+   * Provider tools the recorded request declared. Folded into the fingerprint
+   * when set, so a recording made without them still matches the requests it
+   * matched before.
+   */
+  providerTools?: ProviderTool[];
   /** Answer the real provider returned. */
   response: Response;
 }
@@ -209,7 +221,8 @@ export class NoContentError extends Error {
 
 /**
  * Stable SHA-256 (hex) over the matching-relevant surface of a recorded call:
- * model, prompt messages, tool set and tool-choice constraint. Two calls with
+ * model, prompt messages, tool set, tool-choice constraint and provider tools.
+ * Two calls with
  * the same surface produce the same fingerprint; small reorderings inside nested
  * JSON objects (tool schemas, tool-call arguments) don't change it because the
  * canonical encoder sorts keys.
@@ -218,12 +231,12 @@ export class NoContentError extends Error {
  * @returns Lowercase hex SHA-256 of the call's matching surface.
  */
 export function fingerprint(call: RecordedCall): string {
-  return fingerprintSurface(call.model, call.prompt, call.tools, call.toolChoice);
+  return fingerprintSurface(call.model, call.prompt, call.tools, call.toolChoice, call.providerTools);
 }
 
 /** Fingerprints an incoming request using the same surface as {@link fingerprint}. */
 function fingerprintRequest(req: Request): string {
-  return fingerprintSurface(req.model, req.messages, req.tools, req.toolChoice);
+  return fingerprintSurface(req.model, req.messages, req.tools, req.toolChoice, req.providerTools);
 }
 
 function fingerprintSurface(
@@ -231,13 +244,17 @@ function fingerprintSurface(
   messages: Message[] | undefined,
   tools: ToolDef[] | undefined,
   toolChoice: ToolChoice | undefined,
+  providerTools: ProviderTool[] | undefined,
 ): string {
-  const envelope = {
+  const envelope: Record<string, unknown> = {
     model: model ?? "",
     messages: (messages ?? []).map(normMessage),
     tools: (tools ?? []).map(normTool),
     toolChoice: toolChoice ?? "",
   };
+  // Left out when empty, which keeps the fingerprint of a request without
+  // provider tools what it was before they existed.
+  if (providerTools !== undefined && providerTools.length > 0) envelope.providerTools = providerTools;
   return createHash("sha256").update(encodeStable(envelope)).digest("hex");
 }
 
@@ -285,6 +302,42 @@ function normPart(p: ContentPart): Record<string, unknown> {
   if (p.text) o.text = p.text;
   if (p.image) o.image = normImage(p.image);
   if (p.signature) o.signature = p.signature;
+  if (p.providerTool) o.providerTool = normProviderTool(p.providerTool);
+  if (p.grounding) o.grounding = normGrounding(p.grounding);
+  return o;
+}
+
+// Provider tool content and citations drop their empty fields, as the trace
+// codec does, so a part rebuilt from a trace hashes like the live one.
+
+function normProviderTool(c: ProviderToolContent): Record<string, unknown> {
+  const o: Record<string, unknown> = {};
+  if (c.id) o.id = c.id;
+  if (c.kind) o.kind = c.kind;
+  if (c.name) o.name = c.name;
+  if (c.input !== undefined) o.input = c.input;
+  if (c.sources && c.sources.length > 0) o.sources = c.sources.map((s) => (s.title ? { url: s.url, title: s.title } : { url: s.url }));
+  if (c.output) o.output = c.output;
+  if (c.error) o.error = c.error;
+  if (c.container) o.container = c.container;
+  if (c.provider) o.provider = c.provider;
+  if (c.raw !== undefined) o.raw = c.raw;
+  return o;
+}
+
+function normGrounding(g: Grounding): Record<string, unknown> {
+  const o: Record<string, unknown> = {
+    citations: (g.citations ?? []).map((c) => {
+      const co: Record<string, unknown> = { url: c.url };
+      if (c.title) co.title = c.title;
+      if (c.citedText) co.citedText = c.citedText;
+      if (c.start) co.start = c.start;
+      if (c.end) co.end = c.end;
+      return co;
+    }),
+  };
+  if (g.provider) o.provider = g.provider;
+  if (g.raw !== undefined) o.raw = g.raw;
   return o;
 }
 
@@ -614,6 +667,7 @@ interface SpanContent {
   completion: Message;
   tools?: ToolDef[];
   toolChoice?: ToolChoice;
+  providerTools?: ProviderTool[];
 }
 
 /** Decode one provider span into a RecordedCall; null when it lacks captured content. */
@@ -630,6 +684,8 @@ function callFromSpan(sp: SpanLike): RecordedCall | null {
   };
   const reasoningTokens = intAttr(a, AttrGenAIUsageReasoningOutputTokens);
   if (reasoningTokens > 0) usage.reasoningTokens = reasoningTokens;
+  const webSearches = intAttr(a, AttrGaldorUsageWebSearches);
+  if (webSearches > 0) usage.webSearches = webSearches;
 
   const response: Response = {
     message: content.completion,
@@ -650,6 +706,7 @@ function callFromSpan(sp: SpanLike): RecordedCall | null {
   // must carry them back or it can never match a live run.
   if (content.tools !== undefined) call.tools = content.tools;
   if (content.toolChoice !== undefined) call.toolChoice = content.toolChoice;
+  if (content.providerTools !== undefined) call.providerTools = content.providerTools;
   return call;
 }
 
@@ -673,6 +730,8 @@ function recordedContent(sp: SpanLike): SpanContent | null {
   if (toolsRaw !== "") c.tools = decodeOrThrow(sp, "tools", () => decodeToolDefinitions(toolsRaw));
   const tc = stringAttr(a, AttrGaldorToolChoice);
   if (tc !== "") c.toolChoice = tc as ToolChoice;
+  const ptRaw = stringAttr(a, AttrGaldorProviderTools);
+  if (ptRaw !== "") c.providerTools = decodeOrThrow(sp, "provider tools", () => JSON.parse(ptRaw) as ProviderTool[]);
   return c;
 }
 

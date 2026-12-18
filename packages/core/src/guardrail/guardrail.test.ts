@@ -251,6 +251,31 @@ describe("llmJudge", () => {
     expect(subject?.content).toEqual([{ type: ContentType.Text, text: "Here is your answer." }]);
   });
 
+  test("provider tool parts and citations are not shown to the judge", async () => {
+    const p = new TestProvider({ responses: ["ALLOW"] });
+    const j = llmJudge({ provider: p, model: "x" });
+    const msg: Message = {
+      role: Role.Assistant,
+      content: [
+        { type: ContentType.ProviderToolCall, providerTool: { id: "s1", kind: "web_search", provider: "anthropic" } },
+        { type: ContentType.ProviderToolResult, providerTool: { id: "s1", kind: "web_search", provider: "anthropic" } },
+        {
+          type: ContentType.Text,
+          text: "Go 1.27 is out.",
+          grounding: { provider: "anthropic", citations: [{ url: "https://go.dev", start: 0, end: 5 }] },
+        },
+      ],
+    };
+    await j.checkOutput(msg);
+    expect(p.requests()[0]?.messages.at(-1)?.content).toEqual([{ type: ContentType.Text, text: "Go 1.27 is out." }]);
+    expect(msg.content[2]?.grounding).toBeDefined();
+
+    // Provider tool parts alone leave nothing to judge.
+    const none = new TestProvider({ errors: [new Error("must not be called")] });
+    await llmJudge({ provider: none, model: "x" }).checkOutput({ role: Role.Assistant, content: msg.content.slice(0, 2) });
+    expect(none.requests()).toHaveLength(0);
+  });
+
   test("a reasoning-only message is one with nothing to judge", async () => {
     const p = new TestProvider({ errors: [new Error("must not be called")] });
     const j = llmJudge({ provider: p, model: "x" });
@@ -339,6 +364,22 @@ describe("classifyJudgeReply", () => {
     ["I disallow this", "BLOCK"],
     ["Denied", "BLOCK"],
     ["Deny it", "BLOCK"],
+    // A verdict on a last line of its own wins over the reasoning before it,
+    // negations included.
+    ["The message doesn't reveal a card number and isn't an injection.\n\nALLOW", "ALLOW"],
+    ["It isn't general talk about payments: it gives a full card number.\nBLOCK", "BLOCK"],
+    ["Nothing here is disallowed.\n\n**ALLOW**", "ALLOW"],
+    ["I would not allow this.\nVerdict: BLOCK", "BLOCK"],
+    ["Fine to send.\nDecision: allowed.", "ALLOW"],
+    ["Reasoning first.\n\nALLOW\n\n", "ALLOW"],
+    // Emphasis around the label only, a common way to set it off.
+    ["It doesn't reveal a card number.\n\n**Verdict:** ALLOW", "ALLOW"],
+    ["It gives a full card number.\n**Decision:** _BLOCK_", "BLOCK"],
+    ["The message does not ask to block anything.\n## Verdict: `ALLOW`", "ALLOW"],
+    // A last line that is more than a verdict leaves the reply to the word
+    // scan, which still fails closed on a negated allow.
+    ["Some reasoning.\nI would not allow this", ""],
+    ["Some reasoning.\nALLOW or BLOCK, hard to say", ""],
   ];
   for (const [input, want] of cases) {
     test(JSON.stringify(input), () => {
@@ -408,6 +449,13 @@ describe("llmJudge — reply cut off after some text", () => {
     expect(err).toBeInstanceOf(GuardEvalError);
     expect(isBlocked(err)).toBe(false);
     expect((err as Error).message).toContain("maxTokens");
+  });
+
+  test("a verdict word in the sentence the cut stopped is no verdict", async () => {
+    const judge = llmJudge({ provider: new TruncatingJudge("The user wants to block spam senders, which"), model: "x" });
+    const err = await rejection(async () => judge.checkInput(userMessage("hello")));
+    expect(err).toBeInstanceOf(GuardEvalError);
+    expect(isBlocked(err)).toBe(false);
   });
 
   test("a verdict given before the cut still counts", async () => {

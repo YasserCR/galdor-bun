@@ -3,8 +3,9 @@
 > Build, orchestrate and observe AI agents in TypeScript — native OpenTelemetry, an embedded dashboard, and a single binary, all on Bun.
 
 galdor is a Bun workspace monorepo for building production agents: a typed
-provider layer over Anthropic, OpenAI (and OpenAI-compatible backends) and
-Google Gemini; a graph runtime with ReAct and plan-and-execute agents; tools
+provider layer over Anthropic, OpenAI (and OpenAI-compatible backends),
+Google Gemini, Amazon Bedrock and DeepSeek, with provider-run web search,
+URL fetch and code execution; a graph runtime with ReAct and plan-and-execute agents; tools
 defined once with [Zod](https://zod.dev) and validated at runtime; and
 first-class observability that persists `gen_ai.*` / `galdor.*` spans you can
 explore from the CLI or the bundled dashboard.
@@ -62,8 +63,9 @@ unchanged.
 | --- | --- |
 | `@galdor/core` | The framework: `schema`, `provider`, `tool`, `graph`, `agent`, `guardrail`, `store`, `observability`, `eval`, `replay`, `memory`, `embedder`, `council`, `spellbook`, and the scripted `testprovider`. |
 | `@galdor/provider-anthropic` | Anthropic (Claude Messages API) — tool use, vision, extended thinking, structured output. |
-| `@galdor/provider-openai` | OpenAI Chat Completions, plus any OpenAI-compatible backend (Groq, Together, DeepSeek, vLLM, Ollama, …) via `baseURL`. |
+| `@galdor/provider-openai` | OpenAI Chat Completions and the Responses API, plus any OpenAI-compatible backend (Groq, Together, vLLM, Ollama, …) via `baseURL`. |
 | `@galdor/provider-google` | Google Gemini. |
+| `@galdor/provider-deepseek` | DeepSeek's native API: thinking off unless requested, web search and URL reading as provider tools, cache hits reported. |
 | `@galdor/provider-bedrock` | Amazon Bedrock (Converse API) with the AWS credential chain and SigV4 built in. |
 | `@galdor/providerset` | Pick any provider by name or from the environment, incl. OpenAI-compatible aliases. |
 | `@galdor/memory-sqlite` | Embedded memory store: FTS5 lexical (BM25) + cosine vector search. |

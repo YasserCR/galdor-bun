@@ -4,7 +4,7 @@
  */
 
 import type { Approval } from "@galdor/core/agent";
-import type { Message, StopReason, ToolCall, Usage } from "@galdor/core/schema";
+import type { Message, ProviderTool, StopReason, ToolCall, Usage } from "@galdor/core/schema";
 import type { ActivityOptions } from "@temporalio/common";
 
 export type { Approval };
@@ -30,8 +30,20 @@ export interface Input {
   maxTokens?: number;
   /** Strings that stop generation, for every model call. */
   stopSequences?: string[];
-  /** Every model call must call a tool (tool choice `required`). */
+  /**
+   * The first model call after each user message must call a tool (tool
+   * choice `required`); once a tool result follows that message, the choice
+   * is `auto`.
+   */
   forceToolUse?: boolean;
+  /**
+   * Tools the provider runs itself, such as web search, on every model call.
+   * Their calls and results stay in the assistant messages. When the provider
+   * pauses a long turn (`StopReason.PauseTurn`), the workflow sends the
+   * conversation back so the model continues; each continuation counts toward
+   * {@link Input.maxIterations}.
+   */
+  providerTools?: ProviderTool[];
   /**
    * Names the tools whose calls wait for a person's decision, sent with the
    * `galdor.approve` update, before they run.
@@ -61,7 +73,10 @@ export interface Result {
   usage: Usage;
   /** Model calls the run made. */
   iterations: number;
-  /** The run stopped at {@link Input.maxIterations} with tool calls pending. */
+  /**
+   * The run stopped at {@link Input.maxIterations} with tool calls pending, or
+   * on a paused turn the provider had yet to finish.
+   */
   stoppedAtIterationCap: boolean;
   /** The run stopped because it had used {@link Input.tokenBudget} tokens. */
   stoppedAtBudget: boolean;
@@ -85,6 +100,7 @@ export interface ModelRequest {
   maxTokens?: number;
   stopSequences?: string[];
   forceToolUse?: boolean;
+  providerTools?: ProviderTool[];
 }
 
 /** The output of the model activity. */

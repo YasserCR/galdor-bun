@@ -32,7 +32,7 @@ import { join } from "node:path";
  */
 import { $ } from "bun";
 
-// Dependency order: core first, the four provider adapters before providerset
+// Dependency order: core first, the provider adapters before providerset
 // (which depends on all of them), then the leaf packages. npm does not enforce
 // this, but publishing deps first keeps the registry consistent at every step.
 const PUBLISH_ORDER = [
@@ -41,6 +41,7 @@ const PUBLISH_ORDER = [
   "provider-openai",
   "provider-google",
   "provider-bedrock",
+  "provider-deepseek",
   "memory-sqlite",
   "memory-okf",
   "memory-qdrant",

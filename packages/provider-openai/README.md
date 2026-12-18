@@ -8,7 +8,7 @@ Implements the core `Provider` interface, so it drops into any graph, agent, or
 council.
 
 Because it speaks the Chat Completions wire format, it also targets
-**OpenAI-compatible** endpoints (Groq, Together, MiniMax, Mistral, DeepSeek,
+**OpenAI-compatible** endpoints (Groq, Together, MiniMax, Mistral,
 vLLM, Ollama, …) via `baseURL`. Covers generate + streaming, tool calling,
 structured output, vision, reasoning effort, the typed error taxonomy with
 `Retry-After`, cancellation, and a stream-safe header timeout (60 s default).
@@ -91,6 +91,33 @@ Everything in the request maps the same way, with these differences:
   has no stop sequences.
 - `maxTokens` is sent as `max_output_tokens`, which the API requires to be at
   least 16.
+- Web search and code execution run as provider tools (`request.providerTools`):
+  `ProviderToolKind.WebSearch` sends `web_search`, and
+  `ProviderToolKind.CodeExecution` sends `code_interpreter` with an automatic
+  container. Set `native` to send OpenAI's own declaration instead, such as
+  `{ type: "web_search", search_context_size: "low" }`. Each call comes back as
+  one provider tool call part, with its sources or the code's output, and goes
+  back unchanged on the next request. Citations come back as the text part's
+  `grounding`, with `start`/`end` as string indices, so
+  `text.slice(start, end)` is the cited span. There is no web fetch tool, and
+  OpenAI does not report a search count, so `usage.webSearches` stays absent.
+  Chat Completions has no provider tools: a request that declares any fails with
+  an `UnsupportedError`.
+
+```ts
+import { ProviderToolKind } from "@galdor/core/schema";
+
+const res = await provider.generate({
+  model: "gpt-4.1-mini",
+  providerTools: [{ kind: ProviderToolKind.WebSearch }],
+  messages,
+});
+for (const part of res.message.content) {
+  for (const c of part.grounding?.citations ?? []) {
+    console.log(part.text?.slice(c.start, c.end), c.url);
+  }
+}
+```
 
 OpenAI-compatible servers mostly implement Chat Completions only, so keep the
 default when `baseURL` points elsewhere. With `@galdor/providerset`, the provider

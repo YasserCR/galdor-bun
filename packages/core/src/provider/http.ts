@@ -12,7 +12,8 @@
  * whole-request deadline.
  *
  * A caller `signal` (e.g. from a {@link RunContext}) is honored alongside the
- * timeout: whichever fires first aborts the request.
+ * timeout: whichever fires first aborts the request. The caller's signal keeps
+ * working after the headers: aborting it stops the body mid-stream.
  *
  * @param url - The request URL.
  * @param init - Standard fetch init (method, headers, body, …); any `signal` on
@@ -26,19 +27,14 @@ export async function fetchWithHeaderTimeout(url: string, init: RequestInit, tim
   if (!timeoutMs || timeoutMs <= 0) {
     return fetch(url, signal ? { ...init, signal } : init);
   }
-  const controller = new AbortController();
-  const onAbort = () => controller.abort((signal as AbortSignal & { reason?: unknown })?.reason);
-  if (signal) {
-    if (signal.aborted) controller.abort((signal as AbortSignal & { reason?: unknown }).reason);
-    else signal.addEventListener("abort", onAbort, { once: true });
-  }
-  const timer = setTimeout(() => controller.abort(new Error(`response header timeout after ${timeoutMs}ms`)), timeoutMs);
+  const headers = new AbortController();
+  const timer = setTimeout(() => headers.abort(new Error(`response header timeout after ${timeoutMs}ms`)), timeoutMs);
   try {
     // fetch() resolves when response headers arrive, before the body is read —
-    // so clearing the timer here lets the body stream without a deadline.
-    return await fetch(url, { ...init, signal: controller.signal });
+    // so clearing the timer here lets the body stream without a deadline,
+    // while the caller's signal still covers it.
+    return await fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, headers.signal]) : headers.signal });
   } finally {
     clearTimeout(timer);
-    if (signal) signal.removeEventListener("abort", onAbort);
   }
 }

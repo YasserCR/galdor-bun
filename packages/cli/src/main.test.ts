@@ -415,6 +415,36 @@ describe("config-driven verbs (YAML version: 1)", () => {
     }
   });
 
+  test("cast runs deepseek through its native adapter via providerset", async () => {
+    // deepseek is a native adapter, not an OpenAI-compatible alias: the
+    // request carries DeepSeek's own thinking switch.
+    let body: { thinking?: unknown } = {};
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        body = (await req.json()) as typeof body;
+        return Response.json({
+          model: "mock",
+          choices: [{ index: 0, message: { role: "assistant", content: "done via deepseek" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1 },
+        });
+      },
+    });
+    const cfg = join(workDir, "deepseek.yaml");
+    await writeFile(
+      cfg,
+      ["version: 1", "agent:", "  provider: deepseek", "  model: mock", `  base_url: http://127.0.0.1:${server.port}`].join("\n"),
+    );
+    try {
+      const r = await runCLI(["cast", "-c", cfg, "hi"], { DEEPSEEK_API_KEY: "dummy" });
+      expect(r.code).toBe(0);
+      expect(r.stdout.trim()).toBe("done via deepseek");
+      expect(body.thinking).toEqual({ type: "disabled" });
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("trial runs a suite and honors min_pass (exit 0)", async () => {
     const srv = mockOpenAI(["hello world"]);
     const cfg = join(workDir, "suite.yaml");

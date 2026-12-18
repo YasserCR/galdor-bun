@@ -189,6 +189,48 @@ hygiene (docs, build metadata).
   the workflow and activities into a worker, and `defineAgentWorkflow` sets
   activity options from a workflows module of your own. Built on the Temporal
   TypeScript SDK 1.28: supported on Node, experimental on Bun 1.4 or later.
+- **Provider tools: web search, URL fetch and code execution run by the
+  provider.** Declare them on `Request.providerTools` or the agent's
+  `providerTools` by kind (`ProviderToolKind.WebSearch`, `WebFetch`,
+  `CodeExecution`), or pass the provider's own declaration in `native`. What
+  the tools did comes back in the message content as `provider_tool_call` and
+  `provider_tool_result` parts (`ProviderToolContent`: input, sources, output,
+  error, container), and goes back unchanged to the provider that produced it;
+  other adapters leave it out. Cited answers carry `grounding` on the text
+  part; a citation's `start` and `end` are string indices, so
+  `text.slice(start, end)` is the cited span. `usage.webSearches` counts
+  searches where the provider reports them. `capabilities().providerTools`
+  says whether an adapter runs any; a request with provider tools on one that
+  does not fails with an `UnsupportedError`. See
+  [Provider tools](docs/concepts/provider-tools.md).
+  - `@galdor/provider-anthropic`: web search, web fetch and code execution,
+    with the code-execution container reused across turns. With a forced
+    structured-output tool, the declared provider tools stay on the request,
+    so a history that used them is accepted.
+  - `@galdor/provider-openai` with the Responses API: web search and code
+    execution.
+  - `@galdor/provider-google`: Google Search, URL context and code execution,
+    also together with function tools.
+- **`StopReason.PauseTurn`.** A provider that pauses a long turn reports it;
+  the ReAct agent resumes the turn on its own, each resumption counting toward
+  `maxIterations` and `tokenBudget`.
+- **Provider tools in plan-and-execute and durable runs.** `providerTools` on
+  a plan-and-execute config gives them to the executor of each step, and on a
+  `@galdor/temporalagent` `Input` to every model call of the workflow, which
+  resumes a paused turn as the ReAct agent does.
+- **`@galdor/provider-deepseek`: a native DeepSeek adapter.** It speaks
+  DeepSeek's own Chat Completions API: thinking stays off unless
+  `request.reasoning` enables it, the model's thinking goes back on later turns
+  as DeepSeek requires with tools, web search and URL reading run as provider
+  tools with cited answers, and prompt cache hits are reported. With function
+  tools, web search runs through a function the adapter answers with a
+  separate search request, because DeepSeek's model often skipped the search
+  when a turn also needed a function.
+- **Observability and replay know provider tools.** Provider spans record
+  `galdor.usage.web_searches`, and with content capture the request's provider
+  tools as `galdor.request.provider_tools`; provider tool parts and citations
+  are kept in the recorded messages. Replay fingerprints include provider
+  tools; fixtures recorded without them keep matching.
 
 ### Changed
 
@@ -312,7 +354,22 @@ hygiene (docs, build metadata).
     missing `type` or frontmatter block is a warning, since the file is not a
     concept.
   - `marshal` returns `undefined` for a document without a type.
-
+- `collectStream` keeps the terminal event's content as the provider ordered
+  it when the reply has provider tool parts or cited text. Other replies are
+  assembled as before.
+- `@galdor/provider-google`: synthesized function call IDs now encode the
+  call's position among the reply's parts, so `generate` and `stream` give the
+  same IDs for the same reply.
+- `@galdor/providerset`: `deepseek` now builds `@galdor/provider-deepseek`
+  instead of the OpenAI-compatible adapter. What changes for apps that already
+  use it:
+  - Thinking is off unless `request.reasoning` enables it. Before, no thinking
+    switch was sent, so DeepSeek's default (on) applied.
+  - A JSON schema response format is sent as JSON object output with the
+    schema in a system message, the form DeepSeek documents.
+  - The default endpoint is `https://api.deepseek.com`. A `baseURL` ending in
+    `/v1` keeps working.
+  - Web search and URL reading are available as provider tools.
 ### Deprecated
 
 - **`@galdor/mcp`: the HTTP+SSE transport** (`SSETransport`,
@@ -339,7 +396,30 @@ hygiene (docs, build metadata).
   default cap is now 2048 for both. A judge that still runs out of tokens
   before it gives its verdict, with or without some text first, is reported as
   such, naming `maxTokens`: a scorer error in eval, and `GuardEvalError` in
-  guardrail, not a block. A verdict given before the cut still counts.
+  guardrail, not a block. A verdict on a line the judge finished before the
+  cut still counts; a verdict word in the sentence the cut stopped does not.
+  The judge sees the reply's text without its provider tool parts and
+  citations, which a judge provider refuses in a user turn.
+- **`@galdor/core/eval`: `llmJudge` reads a score given after an
+  explanation.** Some models explain their verdict before they give the score,
+  despite the instruction to reply with the number alone. When the
+  explanation quoted other numbers ("v5.8.0", "10:15"), the reply did not
+  parse and the case scored 0. When the last line of the reply holds only a
+  score ("92", "Score: 92", "92/100", "**Score:** 92"), that score is now
+  used.
+- **`@galdor/core/eval`: `llmJudge` no longer takes a quoted percentage as the
+  score.** Any "N%" in the reply counted as the score, so a judge that wrote
+  "memory at 96% ... Score: 85" scored 0.96. A percentage now counts only after
+  a score label ("Score: 85%") or on a last line of its own, so that reply
+  scores 0.85. A reply whose score cannot be told apart from the numbers it
+  quotes fails to parse instead of passing with the wrong score.
+- **`@galdor/core/guardrail`: `llmJudge` reads a verdict given after an
+  explanation.** A judge that explained itself before answering, with a
+  negation in the explanation ("it doesn't reveal a card number ... ALLOW"),
+  failed closed and blocked an allowed message. When the last line of the
+  reply holds only the verdict ("ALLOW", "Verdict: BLOCK", "**Verdict:**
+  ALLOW"), that verdict is now used. Any other reply is read as before, and a negated allow still fails
+  closed.
 - **`@galdor/provider-anthropic`: thinking blocks survive the round trip.** A
   signed thinking block with empty text — what current Claude models return
   by default, including when they think without being asked — was dropped
@@ -352,6 +432,20 @@ hygiene (docs, build metadata).
   were merged into one, and encrypted (redacted) reasoning was lost. Each
   block now stays a separate part with its own signature, and redacted
   reasoning is kept and sent back.
+- **`@galdor/core/agent`: `forceToolUse` lets the model answer.** It forced
+  a tool call on every model turn, not only the first: the agent called tools
+  until `maxIterations` and ended without an answer. The first model turn
+  after each user message is forced; once a tool result follows it, the
+  choice is `auto`. `@galdor/temporalagent` does the same.
+- **`@galdor/provider-openai`: `generate` on Chat Completions takes a
+  reply that calls tools.** OpenAI sends such a reply with `content: null`,
+  which the adapter tried to read as a list, so every non-streamed tool call
+  turn failed with `content is not iterable`. A null `finish_reason` is read
+  as `end_turn`.
+- **Aborting a run stops a streaming reply.** A provider request's abort
+  signal was let go once the response headers arrived, so aborting the run
+  during a long streamed reply left the body downloading until the provider
+  finished. The signal now covers the whole response.
 - **The dashboard's step view shows streamed model calls.** It listed only
   `generate` calls.
 - **`@galdor/provider-google`: tools and structured output work with

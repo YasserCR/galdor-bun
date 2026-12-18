@@ -33,7 +33,7 @@ console.log(messageText(res.message));
 console.log(res.usage.inputTokens, res.usage.outputTokens);
 ```
 
-`Request` carries `model` and `messages` plus the optional knobs you'd expect: `tools`, `toolChoice`, `temperature`, `topP`, `maxTokens`, `stopSequences`, `responseFormat`, `reasoning` and `metadata`. `Response` comes back with the assistant `message`, a `stopReason`, `usage`, and the `model` that actually served the request — which can differ from what you asked for when a backend aliases versions.
+`Request` carries `model` and `messages` plus the optional knobs you'd expect: `tools`, `toolChoice`, `temperature`, `topP`, `maxTokens`, `stopSequences`, `responseFormat`, `reasoning`, `metadata` and `providerTools`, tools such as web search that the provider runs itself (see [Provider tools](provider-tools.md)). `Response` comes back with the assistant `message`, a `stopReason`, `usage`, and the `model` that actually served the request — which can differ from what you asked for when a backend aliases versions.
 
 ## Streaming is an async iterable
 
@@ -62,7 +62,7 @@ import { collectStream } from "@galdor/core/provider";
 const res = await collectStream(provider.stream(req));
 ```
 
-It concatenates text, joins tool-call deltas by id in first-seen order, and parses the accumulated arguments — throwing `SyntaxError` if a backend produced JSON that never became valid. Useful when you want streaming's time-to-first-token upstream but a single value in the code you're writing.
+It concatenates text, joins tool-call deltas by id in first-seen order, and parses the accumulated arguments — throwing `SyntaxError` if a backend produced JSON that never became valid. When the terminal message holds provider tool parts or cited text, its content is taken as is instead, so the parts keep the provider's order and their citations. Useful when you want streaming's time-to-first-token upstream but a single value in the code you're writing.
 
 ## Cancellation
 
@@ -91,6 +91,7 @@ caps.structuredOutput;   // boolean
 caps.promptCaching;      // boolean
 caps.visionInput;        // boolean
 caps.reasoning;          // boolean
+caps.providerTools;      // boolean | undefined: absent means false
 caps.maxContextTokens;   // number
 ```
 

@@ -7,7 +7,11 @@
  * stream carries no {@code [DONE]} sentinel — the connection simply closes after
  * the final frame — so the closing MessageStop event is synthesized from the
  * accumulated stop reason, usage and reasoning; a turn that streamed a function
- * call closes with "tool_use", since Gemini ends it with STOP. A 2xx body that carries no SSE
+ * call closes with "tool_use", since Gemini ends it with STOP. When the reply
+ * holds built-in tool parts or grounding metadata, the closing message carries
+ * the whole content as a non-streamed reply's would be, in Gemini's order and
+ * with the citations attached. Function call IDs are the ones `generate` gives
+ * for the same reply. A 2xx body that carries no SSE
  * frame at all (a plain JSON reply, an error envelope, an HTML page) fails with
  * the start of the body instead of reading as an empty answer. Consume with
  * {@code for await}, or fold the events into a single Response via
@@ -16,9 +20,10 @@
 
 import { APIError, type Event, EventType, fetchWithHeaderTimeout } from "@galdor/core/provider";
 import { type Message, Role, type StopReason, thinkingPart, type Usage } from "@galdor/core/schema";
-import type { GenerateRequest } from "./convert.ts";
-import { type GenerateResponse, normalizeFinishReason, synthToolID, toolAwareStop, usageFromWire } from "./convert.ts";
+import type { GenerateRequest, WireGrounding, WirePart, WireURLContext } from "./convert.ts";
+import { type GenerateResponse, normalizeFinishReason, toolAwareStop, usageFromWire } from "./convert.ts";
 import { classifyStreamError, normalizeHTTPError } from "./errors.ts";
+import { candidateMessage, isBuiltinWirePart, synthToolID } from "./providertools.ts";
 
 /** A zeroed {@link Usage} record used as the running accumulator until the stream reports counts. */
 function emptyUsage(): Usage {
@@ -74,14 +79,47 @@ export async function* streamGenerateContent(
   if (Math.floor(res.status / 100) !== 2) throw await normalizeHTTPError(res);
   if (!res.body) throw new Error("google: streaming response had no body");
 
-  // Function name -> running part index, for stable tool-call ID synthesis.
-  const toolIdx = new Map<string, number>();
   let usage = emptyUsage();
   let model = "";
   let stopReason: StopReason = "" as StopReason;
   let started = false;
   let calledTool = false; // a function call was streamed
   let reasoning = "";
+
+  // Every streamed part, consecutive text joined, and the latest grounding and
+  // URL context metadata. When the reply holds built-in tool parts or metadata,
+  // the terminal message is rebuilt from them as a non-streamed reply's would be.
+  const parts: WirePart[] = [];
+  let grounding: WireGrounding | undefined;
+  let urlContext: WireURLContext | undefined;
+
+  // Record a streamed part, joining text to the text before it.
+  const keep = (p: WirePart): void => {
+    if (p.text && !p.functionCall) {
+      const last = parts.at(-1);
+      if (last?.text && !!last.thought === !!p.thought && !last.functionCall) {
+        last.text += p.text;
+        return;
+      }
+      parts.push({ text: p.text, ...(p.thought ? { thought: true } : {}) });
+      return;
+    }
+    if (!p.text && !p.functionCall && !isBuiltinWirePart(p)) return;
+    parts.push(p);
+  };
+
+  // The place of the function call just kept among the content parts and calls
+  // the terminal message will hold, as candidateMessage counts them.
+  const position = (): number => {
+    let n = 0;
+    for (const p of parts.slice(0, -1)) {
+      if (isBuiltinWirePart(p) || p.functionCall || p.text) n++;
+    }
+    return n;
+  };
+
+  // Whether the reply holds built-in tool parts or grounding metadata.
+  const structured = (): boolean => grounding !== undefined || urlContext !== undefined || parts.some((p) => isBuiltinWirePart(p));
 
   // Process one SSE block: parse its data payload, surface error/blocked
   // frames, fold usage/model/stop state and yield the deltas it carries. Shared
@@ -114,12 +152,13 @@ export async function* streamGenerateContent(
 
     const c = (frame.candidates ?? [])[0];
     if (!c) return;
+    if (c.groundingMetadata) grounding = c.groundingMetadata;
+    if (c.urlContextMetadata) urlContext = c.urlContextMetadata;
     for (const p of c.content?.parts ?? []) {
+      keep(p);
       if (p.functionCall) {
         calledTool = true;
-        const idx = toolIdx.get(p.functionCall.name) ?? 0;
-        toolIdx.set(p.functionCall.name, idx + 1);
-        const id = synthToolID(p.functionCall.name, idx);
+        const id = synthToolID(p.functionCall.name, position());
         const argsDelta = p.functionCall.args === undefined ? "" : JSON.stringify(p.functionCall.args);
         yield {
           type: EventType.ToolCallDelta,
@@ -171,9 +210,15 @@ export async function* streamGenerateContent(
   const stray = witness.noStream();
   if (stray !== undefined) throw noStreamError(stray);
 
-  // Synthesize the terminal MessageStop, carrying any accumulated reasoning.
+  // Synthesize the terminal MessageStop, carrying the reply's whole content
+  // when it holds built-in tool parts or metadata, else any accumulated
+  // reasoning.
   const stop: Event = { type: EventType.MessageStop, stopReason: toolAwareStop(stopReason, calledTool), usage, model };
-  if (reasoning !== "") {
+  if (structured()) {
+    const message = candidateMessage(parts, grounding, urlContext);
+    delete message.toolCalls; // they rode the tool call deltas
+    stop.message = message;
+  } else if (reasoning !== "") {
     const message: Message = { role: Role.Assistant, content: [thinkingPart(reasoning)] };
     stop.message = message;
   }

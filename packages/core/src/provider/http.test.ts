@@ -49,4 +49,29 @@ describe("fetchWithHeaderTimeout", () => {
     const res = await fetchWithHeaderTimeout("http://x", { method: "GET" }, 20);
     expect(await res.text()).toBe("late-chunk");
   });
+
+  test("the caller's signal still stops the body after the headers", async () => {
+    const s = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(new TextEncoder().encode("first"));
+              // Never closes: only an abort ends the read.
+            },
+          }),
+        ),
+    });
+    try {
+      const caller = new AbortController();
+      const res = await fetchWithHeaderTimeout(`http://localhost:${s.port}`, { method: "GET" }, 5000, caller.signal);
+      const reader = res.body!.getReader();
+      await reader.read();
+      caller.abort(new Error("stop"));
+      await expect(reader.read()).rejects.toThrow();
+    } finally {
+      s.stop(true);
+    }
+  });
 });

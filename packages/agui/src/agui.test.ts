@@ -9,7 +9,17 @@ import {
   type Request,
   type Response,
 } from "@galdor/core/provider";
-import { ContentType, type JSONValue, type Message, messageText, Role, type ToolCall, textPart, thinkingPart } from "@galdor/core/schema";
+import {
+  ContentType,
+  type JSONValue,
+  type Message,
+  messageText,
+  Role,
+  StopReason,
+  type ToolCall,
+  textPart,
+  thinkingPart,
+} from "@galdor/core/schema";
 import { TestProvider } from "@galdor/core/testprovider";
 import { defineTool, Registry } from "@galdor/core/tool";
 import { z } from "zod";
@@ -19,7 +29,11 @@ import { EventType, INTERRUPT_REASON_APPROVAL, inputFromContext, newHandler, nod
 interface Turn {
   text?: string;
   calls?: ToolCall[];
+  /** The provider paused the turn: the agent sends it back to continue. */
+  paused?: boolean;
 }
+
+const stopOf = (t: Turn): StopReason => (t.paused ? StopReason.PauseTurn : t.calls ? StopReason.ToolUse : StopReason.EndTurn);
 
 const usage = { inputTokens: 7, outputTokens: 3, cacheCreationTokens: 0, cacheReadTokens: 0 };
 
@@ -55,7 +69,7 @@ class FakeProvider implements Provider {
     const message: Message = { role: Role.Assistant, content: [] };
     if (t.text) message.content = [thinkingPart("pondering"), textPart(t.text)];
     if (t.calls) message.toolCalls = t.calls;
-    return { message, usage, model: "m", stopReason: t.calls ? "tool_use" : "end_turn" };
+    return { message, usage, model: "m", stopReason: stopOf(t) };
   }
   async *stream(req: Request): AsyncIterable<ProviderEvent> {
     const t = this.#next(req);
@@ -67,7 +81,7 @@ class FakeProvider implements Provider {
       yield { type: PE.ToolCallDelta, toolCallDelta: { id: c.id, name: c.name, argumentsDelta: a.slice(0, half) } };
       yield { type: PE.ToolCallDelta, toolCallDelta: { id: c.id, name: "", argumentsDelta: a.slice(half) } };
     }
-    yield { type: PE.MessageStop, usage };
+    yield { type: PE.MessageStop, usage, stopReason: stopOf(t) };
   }
 }
 
@@ -209,6 +223,18 @@ describe("agui handler", () => {
       expect(messageText(first.messages[0]!)).toBe("be brief");
       expect(messageText(first.messages[1]!)).toBe("weather in Lima?");
       expect(evs[0]).toMatchObject({ type: "RUN_STARTED", threadId: "t1", runId: "r1", protocolVersion: "1.0" });
+    });
+  }
+
+  for (const streaming of [false, true]) {
+    test(`every reply of a paused turn reaches the client (streaming ${streaming})`, async () => {
+      const p = new FakeProvider([{ text: "Searching. ", paused: true }, { text: "Found it." }], streaming);
+      const h = newHandler({ agent: { provider: p, model: "m", tools: weatherTools() } });
+      const evs = await run(h.fetch, `{"threadId":"t1","runId":"r1","messages":[{"id":"m1","role":"user","content":"hi"}]}`);
+      let text = "";
+      for (const ev of evs) if (ev.type === EventType.TextMessageContent) text += ev.delta as string;
+      expect(text).toBe("Searching. Found it.");
+      expect(p.reqs).toHaveLength(2);
     });
   }
 

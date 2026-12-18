@@ -35,6 +35,7 @@
     "@galdor/provider-anthropic": "workspace:*",
     "@galdor/provider-openai": "workspace:*",
     "@galdor/provider-google": "workspace:*",
-    "@galdor/provider-bedrock": "workspace:*"
+    "@galdor/provider-bedrock": "workspace:*",
+    "@galdor/provider-deepseek": "workspace:*"
   }
 }

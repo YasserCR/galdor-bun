@@ -31,6 +31,40 @@ describe("newProvider — native adapters", () => {
     }
   });
 
+  test("constructs deepseek by name, and needs a key for it", () => {
+    expect(newProvider({ provider: "deepseek", apiKey: "sk-test" }).name()).toBe("deepseek");
+    expect(newProvider({ provider: " DeepSeek ", apiKey: "sk-test", timeoutMs: 5000 }).name()).toBe("deepseek");
+    expect(() => newProvider({ provider: "deepseek" })).toThrow(/apiKey is required/);
+  });
+
+  test("deepseek is the native adapter, not the OpenAI-compatible one", async () => {
+    // The request carries DeepSeek's own thinking switch and goes to
+    // baseURL + /chat/completions, also with a baseURL ending in /v1.
+    let path = "";
+    let body: { thinking?: unknown } = {};
+    const s = Bun.serve({
+      port: 0,
+      fetch: async (req) => {
+        path = new URL(req.url).pathname;
+        body = (await req.json()) as { thinking?: unknown };
+        return Response.json({
+          choices: [{ index: 0, message: { role: "assistant", content: "hi" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 3, completion_tokens: 1 },
+        });
+      },
+    });
+    try {
+      const p = newProvider({ provider: "deepseek", apiKey: "sk-test", baseURL: `http://localhost:${s.port}/v1` });
+      expect(p.capabilities().providerTools).toBe(true);
+      const resp = await p.generate({ model: "deepseek-flash", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] });
+      expect(resp.message.content).toEqual([{ type: "text", text: "hi" }]);
+      expect(path).toBe("/v1/chat/completions");
+      expect(body.thinking).toEqual({ type: "disabled" });
+    } finally {
+      s.stop(true);
+    }
+  });
+
   test("bedrock uses region from config or $AWS_REGION; errors without one", () => {
     expect(newProvider({ provider: "bedrock", region: "us-east-1" }).name()).toBe("bedrock");
     const prev = process.env.AWS_REGION;
@@ -59,7 +93,8 @@ describe("newProvider — OpenAI-compatible aliases", () => {
 
   test("the alias base-url table matches the documented endpoints", () => {
     expect(openAICompatBaseURLs.groq).toBe("https://api.groq.com/openai/v1");
-    expect(openAICompatBaseURLs.deepseek).toBe("https://api.deepseek.com/v1");
+    // deepseek is a native adapter, not an alias.
+    expect(openAICompatBaseURLs.deepseek).toBeUndefined();
     expect(openAICompatBaseURLs.ollama).toBe("http://localhost:11434/v1");
   });
 });

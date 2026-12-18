@@ -75,12 +75,15 @@ export function newActivities(cfg: ActivitiesConfig): Activities {
       const req: Request = { model: inp.model, messages: inp.messages };
       if (toolDefs.length > 0) {
         req.tools = toolDefs;
-        req.toolChoice = inp.forceToolUse ? "required" : "auto";
+        // Forced on the first model turn after a user message only: once a
+        // tool result follows it, the model must be free to answer.
+        req.toolChoice = inp.forceToolUse && !toolsRanSinceUser(inp.messages) ? "required" : "auto";
       }
       if (inp.temperature !== undefined) req.temperature = inp.temperature;
       if (inp.topP !== undefined) req.topP = inp.topP;
       if (inp.maxTokens !== undefined) req.maxTokens = inp.maxTokens;
       if (inp.stopSequences !== undefined) req.stopSequences = inp.stopSequences;
+      if (inp.providerTools !== undefined && inp.providerTools.length > 0) req.providerTools = inp.providerTools;
 
       const stop = heartbeat(ctx, interval);
       let resp: Awaited<ReturnType<Provider["generate"]>>;
@@ -152,4 +155,14 @@ function errMessage(err: unknown): string {
 
 function causeOf(err: unknown): { cause?: Error } {
   return err instanceof Error ? { cause: err } : {};
+}
+
+/** Whether a tool result follows the last user message of `msgs`. */
+function toolsRanSinceUser(msgs: readonly Message[]): boolean {
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const role = msgs[i]!.role;
+    if (role === "tool") return true;
+    if (role === "user") return false;
+  }
+  return false;
 }

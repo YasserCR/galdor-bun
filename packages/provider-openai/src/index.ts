@@ -149,6 +149,7 @@ export class OpenAIProvider implements Provider {
       promptCaching: false,
       visionInput: true,
       reasoning: true,
+      providerTools: this.#api === API.Responses,
       maxContextTokens: 128_000,
     };
   }

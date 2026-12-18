@@ -28,6 +28,7 @@
       "@galdor/provider-openai": ["./packages/provider-openai/src/index.ts"],
       "@galdor/provider-google": ["./packages/provider-google/src/index.ts"],
       "@galdor/provider-bedrock": ["./packages/provider-bedrock/src/index.ts"],
+      "@galdor/provider-deepseek": ["./packages/provider-deepseek/src/index.ts"],
       "@galdor/memory-s3vectors": ["./packages/memory-s3vectors/src/index.ts"],
       "@galdor/memory-sqlite": ["./packages/memory-sqlite/src/index.ts"],
       "@galdor/memory-okf": ["./packages/memory-okf/src/index.ts"],

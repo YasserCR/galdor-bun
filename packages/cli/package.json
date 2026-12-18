@@ -20,6 +20,7 @@
     "@galdor/mcp": "workspace:*",
     "@galdor/provider-anthropic": "workspace:*",
     "@galdor/provider-bedrock": "workspace:*",
+    "@galdor/provider-deepseek": "workspace:*",
     "@galdor/provider-google": "workspace:*",
     "@galdor/provider-openai": "workspace:*",
     "@galdor/providerset": "workspace:*",

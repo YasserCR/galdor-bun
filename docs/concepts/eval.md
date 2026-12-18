@@ -77,7 +77,9 @@ const report = await run({
 });
 ```
 
-The judge is asked to rate 0–100 and reply with a bare integer; the score is normalised to 0–1. `passThreshold` defaults to **0.7** and `maxTokens` to **2048**. The cap counts the judge's reasoning, which models that think by default spend before they answer, so leave it generous on a reasoning judge. A judge that runs out of tokens before it gives a score, with or without some text first, makes `score` throw an `EvalError` whose message names `maxTokens`; the runner records it as a scorer error, not as a score of 0.
+The judge is asked to rate 0–100 and reply with a bare integer; the score is normalised to 0–1. Some models explain their verdict first anyway. When the last line of the reply holds only a score (`92`, `Score: 92`, `92/100`), that score is used. Otherwise the reply is read for an explicit score: `N/100`, or a percentage after a score label (`Score: 85%`). A percentage the explanation quotes (`memory at 96%`) is never taken as the score. A reply whose score cannot be told apart from the other numbers it quotes scores 0 and does not pass, and the score's `explanation` holds the reply.
+
+`passThreshold` defaults to **0.7** and `maxTokens` to **2048**. The cap counts the judge's reasoning, which models that think by default spend before they answer, so leave it generous on a reasoning judge. A judge that runs out of tokens before it gives a score, with or without some text first, makes `score` throw an `EvalError` whose message names `maxTokens`; the runner records it as a scorer error, not as a score of 0.
 
 A judge is a model, so it's inconsistent, biased toward verbose answers, and costs money per case. Use it where deterministic scoring genuinely can't reach, and pin the judge model — changing it changes every historical number.
 
@@ -170,4 +172,4 @@ await run({ dataset, subject, scorers, parallel: 1, timeoutPerCaseMs: 30_000 });
 - **`parallel: 0` means 4.** For serial execution pass `1`.
 - **`passThreshold: 0` is unrepresentable** — it becomes 0.7.
 - **Judge scores move when the judge model moves.** Pin it, and re-baseline when you change it.
-- **A judge that runs out of tokens is an error, not a fail.** Raise `maxTokens` if a reasoning judge hits the cap before it gives a score; a score given before the cut still counts.
+- **A judge that runs out of tokens is an error, not a fail.** Raise `maxTokens` if a reasoning judge hits the cap before it gives a score; a score on a line the judge finished before the cut still counts.

@@ -3,12 +3,11 @@
  *
  * Construct any backend by name with {@link newProvider}, or from environment
  * variables with {@link fromEnv}, so provider selection is configuration rather
- * than code. Native adapters: `anthropic`, `openai`, `google`, `bedrock`.
- * `openai-responses` is the OpenAI adapter over the Responses API, for OpenAI
- * models that need it to combine function tools with reasoning. The
- * OpenAI-compatible aliases (`groq`, `together`, `mistral`, `minimax`,
- * `deepseek`, `vllm`, `ollama`) resolve to the OpenAI adapter with a preset
- * `baseURL`.
+ * than code. Native adapters: `anthropic`, `openai`, `google`, `bedrock`,
+ * `deepseek`. `openai-responses` is the OpenAI adapter over the Responses API,
+ * for OpenAI models that need it to combine function tools with reasoning. The
+ * OpenAI-compatible aliases (`groq`, `together`, `mistral`, `minimax`, `vllm`,
+ * `ollama`) resolve to the OpenAI adapter with a preset `baseURL`.
  *
  * @example
  * ```ts
@@ -21,6 +20,7 @@
 import type { Provider } from "@galdor/core/provider";
 import { newAnthropic } from "@galdor/provider-anthropic";
 import { newBedrock } from "@galdor/provider-bedrock";
+import { newDeepSeek } from "@galdor/provider-deepseek";
 import { newGoogle } from "@galdor/provider-google";
 import { API, newOpenAI } from "@galdor/provider-openai";
 
@@ -33,7 +33,6 @@ export const openAICompatBaseURLs: Readonly<Record<string, string>> = {
   together: "https://api.together.xyz/v1",
   mistral: "https://api.mistral.ai/v1",
   minimax: "https://api.minimaxi.chat/v1",
-  deepseek: "https://api.deepseek.com/v1",
   vllm: "http://localhost:8000/v1",
   ollama: "http://localhost:11434/v1",
 };
@@ -50,7 +49,7 @@ export interface Config {
   provider: string;
   /**
    * API key for the chosen backend. Required for `anthropic`, `openai`,
-   * `openai-responses`, `google` and the hosted aliases. Ignored by `bedrock` (AWS credential chain) and by
+   * `openai-responses`, `google`, `deepseek` and the hosted aliases. Ignored by `bedrock` (AWS credential chain) and by
    * `vllm`/`ollama` when blank (a placeholder is substituted).
    */
   apiKey?: string;
@@ -92,6 +91,8 @@ export function newProvider(cfg: Config): Provider {
       });
     case "google":
       return newGoogle({ apiKey: cfg.apiKey ?? "", ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}), ...timeout });
+    case "deepseek":
+      return newDeepSeek({ apiKey: cfg.apiKey ?? "", ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}), ...timeout });
     case "bedrock": {
       // Bedrock resolves credentials from the AWS chain; region is required and
       // has no static API key concept, so apiKey / baseURL are ignored.

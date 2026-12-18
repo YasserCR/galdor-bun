@@ -123,17 +123,19 @@ export interface WireUsage {
   completion_tokens_details?: WireCompletionDetails;
 }
 
+// OpenAI sends null for fields that do not apply: content is null on a
+// message that only calls tools.
 interface WireResponseMessage {
   role?: string;
-  content?: string | WireContentPart[];
-  tool_calls?: WireToolCall[];
-  reasoning_content?: string;
+  content?: string | WireContentPart[] | null;
+  tool_calls?: WireToolCall[] | null;
+  reasoning_content?: string | null;
 }
 
 interface WireChoice {
   index?: number;
   message: WireResponseMessage;
-  finish_reason?: string;
+  finish_reason?: string | null;
 }
 
 /** Decoded body of a non-streaming OpenAI /chat/completions response. */
@@ -342,8 +344,8 @@ export function buildRequest(req: Request, stream: boolean, completionTokens = f
 // ── Response decoding ────────────────────────────────────────────────────────
 
 /** Concatenate text from either content form (plain string or part array). */
-function decodeContent(content: string | WireContentPart[] | undefined): string {
-  if (content === undefined) return "";
+function decodeContent(content: string | WireContentPart[] | null | undefined): string {
+  if (content === undefined || content === null) return "";
   if (typeof content === "string") return content;
   let out = "";
   for (const p of content) {
@@ -394,7 +396,7 @@ export function usageFromWire(u: WireUsage | undefined): Usage {
  * @returns The corresponding {@link StopReason}; an empty or absent value
  * becomes `"end_turn"`, and an unrecognized value is passed through unchanged.
  */
-export function normalizeFinishReason(s: string | undefined): StopReason {
+export function normalizeFinishReason(s: string | null | undefined): StopReason {
   switch (s) {
     case "stop":
       return "end_turn";
@@ -406,7 +408,7 @@ export function normalizeFinishReason(s: string | undefined): StopReason {
     case "content_filter":
       return "refusal";
     default:
-      return (s === undefined || s === "" ? "end_turn" : s) as StopReason;
+      return (s === undefined || s === null || s === "" ? "end_turn" : s) as StopReason;
   }
 }
 

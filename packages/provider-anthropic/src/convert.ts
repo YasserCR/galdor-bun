@@ -9,7 +9,9 @@
  * terms, and prompt-caching markers are attached to the final block of a span.
  * The other direction, {@link responseFromWire} (with
  * {@link extractStructuredOutput} and {@link usageFromWire}), collapses a wire
- * response back into a galdor {@link Response}.
+ * response back into a galdor {@link Response}. Server tools (web search, web
+ * fetch, code execution) are declared and decoded by the helpers in
+ * `providertools.ts`.
  */
 
 import { InvalidRequestError, type Request, type Response, type ToolChoice } from "@galdor/core/provider";
@@ -17,13 +19,18 @@ import {
   type ContentPart,
   ContentType,
   type ImageContent,
+  type JSONValue,
   type Message,
   messageText,
+  type ProviderToolKind,
   Role,
   type StopReason,
+  type ToolCall,
   textPart,
+  type Usage,
 } from "@galdor/core/schema";
 import { budgetThinkingOnly, forcedToolChoiceUnsupported } from "./models.ts";
+import { ContentDecoder, citationsToWire, lastContainer, providerToolToWire, serverTools } from "./providertools.ts";
 
 /**
  * Default `max_tokens` sent when the caller leaves {@link Request.maxTokens}
@@ -43,10 +50,19 @@ function invalidRequest(message: string): InvalidRequestError {
 
 // ── Wire types (Anthropic JSON, snake_case) ──────────────────────────────────
 
-/** A single Anthropic content block in its on-the-wire JSON form. */
-interface WireBlock {
+/**
+ * A single Anthropic content block in its on-the-wire JSON form. A server tool
+ * block goes back as the API sent it, so it can carry fields this shape does not
+ * name.
+ */
+export interface WireBlock {
   type: string;
   text?: string;
+  /**
+   * The sources a text block cites, after a server tool such as web search
+   * supplied them. Kept in wire form: they go back verbatim on the next request.
+   */
+  citations?: JSONValue;
   source?: { type: string; media_type?: string; data?: string; url?: string };
   id?: string;
   name?: string;
@@ -58,6 +74,7 @@ interface WireBlock {
   content?: WireBlock[];
   is_error?: boolean;
   cache_control?: { type: string };
+  [key: string]: unknown;
 }
 
 /** One turn in the Anthropic conversation array (role plus content blocks). */
@@ -76,11 +93,28 @@ export interface MessageRequest {
   top_p?: number;
   stop_sequences?: string[];
   stream?: boolean;
-  tools?: Array<{ name: string; description?: string; input_schema: unknown }>;
+  /** Client tools, then server tool declarations as the caller or the adapter wrote them. */
+  tools?: Array<{ name: string; description?: string; input_schema: unknown } | { [key: string]: JSONValue }>;
   tool_choice?: { type: string; name?: string };
   thinking?: WireThinking;
   output_config?: WireOutputConfig;
   metadata?: { user_id?: string };
+  /**
+   * The code execution container to run in, so code sees the files and state
+   * earlier code left.
+   */
+  container?: string;
+}
+
+/** The kind of each declared server tool by name, per built request. */
+const declaredKinds = new WeakMap<MessageRequest, Map<string, ProviderToolKind>>();
+
+/**
+ * The kinds of the server tools a request built by {@link buildRequest}
+ * declares, by tool name; they tell the kind of the calls the reply holds.
+ */
+export function serverToolKinds(wire: MessageRequest): Map<string, ProviderToolKind> {
+  return declaredKinds.get(wire) ?? new Map();
 }
 
 /**
@@ -113,6 +147,8 @@ export interface MessageResponse {
   stop_reason: string;
   stop_sequence?: string;
   usage: WireUsage;
+  /** The code execution container the response ran code in. */
+  container?: { id: string; expires_at?: string } | null;
 }
 
 /** Token-usage block reported by the Messages API, including cache counters. */
@@ -121,6 +157,8 @@ export interface WireUsage {
   output_tokens: number;
   cache_creation_input_tokens?: number;
   cache_read_input_tokens?: number;
+  /** Server tool calls, billed apart from tokens. */
+  server_tool_use?: { web_search_requests?: number; web_fetch_requests?: number } | null;
 }
 
 /** Resolve the tool name used for forced structured output, defaulting when unnamed. */
@@ -165,7 +203,7 @@ function partsToWire(parts: ContentPart[], cc: Message["cacheControl"]): WireBlo
   const out: WireBlock[] = [];
   for (const p of parts) {
     switch (p.type) {
-      case ContentType.Text:
+      case ContentType.Text: {
         // Skip a blank part rather than send an empty text block: the API
         // rejects the whole turn with "text: Field required". A model that
         // answers with tool calls alone produces exactly this, so the failure
@@ -173,8 +211,20 @@ function partsToWire(parts: ContentPart[], cc: Message["cacheControl"]): WireBlo
         // whitespace carries nothing either and is skipped the same way; text
         // with content is sent verbatim.
         if (!p.text || p.text.trim() === "") continue;
-        out.push({ type: "text", text: p.text });
+        const block: WireBlock = { type: "text", text: p.text };
+        // Citations go back as the API sent them, with their encrypted index;
+        // another API's citations are left out.
+        const citations = citationsToWire(p);
+        if (citations !== undefined) block.citations = citations;
+        out.push(block);
         break;
+      }
+      case ContentType.ProviderToolCall:
+      case ContentType.ProviderToolResult: {
+        const block = providerToolToWire(p);
+        if (block) out.push(block);
+        break;
+      }
       case ContentType.Image:
         if (!p.image) throw invalidRequest("anthropic: image part with nil image");
         out.push({ type: "image", source: imageToWire(p.image) });
@@ -331,6 +381,13 @@ export function buildRequest(req: Request, stream: boolean): MessageRequest {
   if (req.tools && req.tools.length > 0) {
     out.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.schema }));
   }
+  const { declared, kinds } = serverTools(req.providerTools);
+  if (declared.length > 0) {
+    out.tools = [...(out.tools ?? []), ...declared];
+    const container = lastContainer(req.messages);
+    if (container !== "") out.container = container;
+  }
+  declaredKinds.set(out, kinds);
   const noForcedTool = forcedToolChoiceUnsupported(req.model);
   const tc = toolChoiceToWire(req.toolChoice);
   // Models that reject a forced tool_choice get "auto": the call is then the
@@ -346,11 +403,14 @@ export function buildRequest(req: Request, stream: boolean): MessageRequest {
   // Other models express a schema-constrained request as a single forced tool
   // whose input_schema is the requested schema. The model "calls" the tool
   // with the structured result, which generate unwraps back into the message
-  // text. This overrides any caller-supplied tools / tool_choice.
+  // text. This overrides any caller-supplied function tools and tool_choice.
+  // Server tools stay declared: the forced call keeps them from running, but
+  // a history holding their blocks is only accepted alongside them.
   if (req.responseFormat?.type === "json_schema" && !noForcedTool) {
     const name = structuredToolName(req.responseFormat.name);
     out.tools = [
       { name, description: "Respond by calling this tool with the structured result.", input_schema: req.responseFormat.schema },
+      ...declared,
     ];
     out.tool_choice = { type: "tool", name };
   }
@@ -361,8 +421,8 @@ export function buildRequest(req: Request, stream: boolean): MessageRequest {
   return out;
 }
 
-/** Map a wire stop-reason string to a galdor {@link StopReason}, treating empty as `end_turn`. */
-function normalizeStopReason(s: string): StopReason {
+/** Map a wire stop-reason string to a galdor {@link StopReason}; empty and unknown reasons pass through. */
+export function normalizeStopReason(s: string): StopReason {
   switch (s) {
     case "end_turn":
       return "end_turn";
@@ -374,6 +434,8 @@ function normalizeStopReason(s: string): StopReason {
       return "stop_sequence";
     case "refusal":
       return "refusal";
+    case "pause_turn":
+      return "pause_turn";
     default:
       // Empty and unknown reasons pass through as-is rather than being
       // coerced to end_turn.
@@ -385,33 +447,67 @@ function normalizeStopReason(s: string): StopReason {
  * Convert a wire usage block into galdor's usage shape.
  *
  * @returns Token counts with cache-creation and cache-read figures, each
- * defaulting to zero when the field is absent.
+ * defaulting to zero when the field is absent, and the web searches a server
+ * tool ran, when it ran any.
  */
-export function usageFromWire(u: WireUsage) {
-  return {
+export function usageFromWire(u: WireUsage): Usage {
+  const out: Usage = {
     inputTokens: u.input_tokens ?? 0,
     outputTokens: u.output_tokens ?? 0,
     cacheCreationTokens: u.cache_creation_input_tokens ?? 0,
     cacheReadTokens: u.cache_read_input_tokens ?? 0,
   };
+  const searches = u.server_tool_use?.web_search_requests;
+  if (searches) out.webSearches = searches;
+  return out;
 }
 
 /**
  * Collapse a non-streaming Anthropic {@link MessageResponse} into a galdor {@link Response}.
  *
- * Text and thinking blocks become assistant content parts; `tool_use` blocks
- * become tool calls; `redacted_thinking` is preserved via its signature. Empty
- * blocks are skipped, except a signed thinking block, which is kept for the
- * next turn even when its text is empty. The message ID is kept as `id`.
+ * The message is built by {@link messageFromWire}. The message ID is kept as `id`.
  *
  * @param r - The decoded wire response.
  * @param raw - Optional raw response bytes, attached as `providerRaw` when given.
+ * @param declared - The request's server tools by name, from {@link serverToolKinds}.
  * @returns The assembled response with message, stop reason, usage and model.
  */
-export function responseFromWire(r: MessageResponse, raw?: Uint8Array): Response {
+export function responseFromWire(r: MessageResponse, raw?: Uint8Array, declared?: Map<string, ProviderToolKind>): Response {
+  return {
+    message: messageFromWire(r.content, declared, r.container?.id ?? ""),
+    stopReason: normalizeStopReason(r.stop_reason),
+    usage: usageFromWire(r.usage),
+    model: r.model,
+    ...(r.id ? { id: r.id } : {}),
+    ...(raw ? { providerRaw: raw } : {}),
+  };
+}
+
+/**
+ * Build the assistant message from a response's content blocks, in their order.
+ *
+ * Text and thinking blocks become assistant content parts; `tool_use` blocks
+ * become tool calls; `redacted_thinking` is preserved via its signature.
+ * `server_tool_use` and server tool result blocks become provider tool parts,
+ * and cited text a text part with {@link ContentPart.grounding}, each keeping
+ * the block as the API sent it. Empty blocks are skipped, except a signed
+ * thinking block, which is kept for the next turn even when its text is empty.
+ *
+ * @param blocks - The response's content blocks.
+ * @param declared - The request's server tools by name, which tell the kind of their calls.
+ * @param container - The code execution container the response used, or `""`.
+ * @returns The assistant message.
+ */
+export function messageFromWire(blocks: WireBlock[], declared: Map<string, ProviderToolKind> | undefined, container: string): Message {
   const message: Message = { role: Role.Assistant, content: [] };
-  const toolCalls = [];
-  for (const b of r.content) {
+  const toolCalls: ToolCall[] = [];
+  const dec = new ContentDecoder(declared, container);
+  for (const b of blocks) {
+    const part = dec.part(b);
+    if (part) {
+      message.content.push(part);
+      continue;
+    }
     switch (b.type) {
       case "text":
         if (b.text) message.content.push(textPart(b.text));
@@ -434,14 +530,7 @@ export function responseFromWire(r: MessageResponse, raw?: Uint8Array): Response
     }
   }
   if (toolCalls.length > 0) message.toolCalls = toolCalls;
-  return {
-    message,
-    stopReason: normalizeStopReason(r.stop_reason),
-    usage: usageFromWire(r.usage),
-    model: r.model,
-    ...(r.id ? { id: r.id } : {}),
-    ...(raw ? { providerRaw: raw } : {}),
-  };
+  return message;
 }
 
 /**

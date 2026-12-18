@@ -189,11 +189,13 @@ export class Handler {
             afterNode: (_ctx, _runId, node, _step, st, nodeErr) => {
               if (nodeErr !== undefined) return;
               if (node === "model" && st.iterations > iterations) {
-                // The model node may also have compacted the history, so
-                // only its last message is known to be new.
+                // Each model call appends one reply and counts one
+                // iteration; a paused turn makes several in one node. The
+                // node may also have compacted the history, so only those
+                // trailing replies are known to be new.
+                const n = Math.min(st.iterations - iterations, st.messages.length);
                 iterations = st.iterations;
-                const last = st.messages[st.messages.length - 1];
-                if (last) s.assistant(last);
+                for (const m of st.messages.slice(st.messages.length - n)) s.assistant(m);
               } else if (node === "tools" && seen <= st.messages.length) {
                 for (const m of st.messages.slice(seen)) {
                   if (m.role === Role.Tool) {
@@ -491,7 +493,7 @@ class Stream {
   #toolOpen = new Set<string>(); // tool calls opened while streaming
   #toolOrder: string[] = [];
   #parentId = ""; // message id the current model call's events use
-  #streamed = false; // the current model call was streamed
+  #streamed = 0; // replies streamed and not yet passed to assistant
 
   constructor(c: ReadableStreamDefaultController<Uint8Array>) {
     this.#c = c;
@@ -522,7 +524,7 @@ class Stream {
     switch (ev.type) {
       case ProviderEventType.MessageStart:
         this.#parentId = crypto.randomUUID();
-        this.#streamed = true;
+        this.#streamed++;
         break;
       case ProviderEventType.ContentDelta: {
         if (!ev.contentDelta) return;
@@ -568,8 +570,8 @@ class Stream {
 
   /** Handles a new assistant reply: a streamed one is already out, any other is sent whole. */
   assistant(m: CoreMessage): void {
-    if (this.#streamed) {
-      this.#streamed = false;
+    if (this.#streamed > 0) {
+      this.#streamed--;
       this.#parentId = "";
       return;
     }

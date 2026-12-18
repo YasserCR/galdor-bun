@@ -109,6 +109,54 @@ describe("OpenAIProvider.generate", () => {
   });
 });
 
+describe("OpenAIProvider.generate — null fields", () => {
+  // OpenAI sends `content: null` on a message that only calls tools, the
+  // shape of every tool call turn.
+  test("a tool call turn with null content decodes", async () => {
+    const url = serve(() =>
+      Response.json({
+        id: "chatcmpl-2",
+        object: "chat.completion",
+        model: "gpt-4.1-mini",
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [{ id: "t1", type: "function", function: { name: "add", arguments: '{"a":1,"b":2}' } }],
+              refusal: null,
+              annotations: [],
+            },
+            logprobs: null,
+            finish_reason: "tool_calls",
+          },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, prompt_tokens_details: null },
+      }),
+    );
+    const resp = await newOpenAI({ apiKey: "sk-test", baseURL: url }).generate({
+      model: "gpt-4.1-mini",
+      messages: [{ role: "user", content: [{ type: "text", text: "add 1 and 2" }] }],
+    });
+    expect(resp.message.content).toEqual([]);
+    expect(resp.message.toolCalls).toEqual([{ id: "t1", name: "add", arguments: { a: 1, b: 2 } }]);
+    expect(resp.stopReason).toBe("tool_use");
+    expect(resp.usage.cacheReadTokens).toBe(0);
+  });
+
+  test("a null finish reason reads as end_turn", async () => {
+    const url = serve(() =>
+      Response.json({ model: "m", choices: [{ index: 0, message: { role: "assistant", content: "hi" }, finish_reason: null }] }),
+    );
+    const resp = await newOpenAI({ apiKey: "sk-test", baseURL: url }).generate({
+      model: "m",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+    });
+    expect(resp.stopReason).toBe("end_turn");
+  });
+});
+
 describe("OpenAIProvider.stream", () => {
   test("parses an SSE sequence into events that collectStream reassembles", async () => {
     const chunk = (o: unknown) => `data: ${JSON.stringify(o)}\n\n`;

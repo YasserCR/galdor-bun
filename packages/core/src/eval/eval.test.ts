@@ -242,6 +242,75 @@ describe("parseJudgeScore", () => {
   });
 });
 
+// A judge that reasons before it answers ends with the score on its own line.
+// That line wins over every number the reasoning quotes; a last line that is a
+// sentence leaves the reply to the older rules.
+describe("parseJudgeScore — score on the last line", () => {
+  const reasoned =
+    "The report has all four sections. Its root cause matches the reference: " +
+    "the v5.8.0 cache drives memory to 96% of its limit. The deploy is at 10:15 and memory " +
+    "reaches its limit at 09:40 the next day, which is odd but minor.";
+  // noPercent quotes no "N%", so a reply built on it that has no score line
+  // falls to the token rule, which refuses its mixed numbers.
+  const noPercent = "The v5.8.0 deploy at 10:15 matches the reference; memory peaks at 09:40.";
+  const cases: Array<[string, string, number | null]> = [
+    ["bare score after reasoning", `${reasoned}\n\n95`, 95],
+    ["score label", `${reasoned}\nScore: 88`, 88],
+    ["final score label", `${reasoned}\n\nFinal score: 72`, 72],
+    ["out of 100", `${reasoned}\n\n**90/100**`, 90],
+    ["percent", `${reasoned}\n91%`, 91],
+    ["emphasis and period", `${reasoned}\n\n**93**.`, 93],
+    ["emphasis on the label", `${reasoned}\n\n**Score:** 92`, 92],
+    ["heading and code", `${reasoned}\n## Final score: \`85\``, 85],
+    ["zero", "The root cause disagrees with the reference.\n\n0", 0],
+    ["over 100 clamps", `${reasoned}\n\n120`, 100],
+    ["trailing blank lines", `${reasoned}\n\n95\n\n`, 95],
+    ["last line is a sentence", `${noPercent}\nI would give it 95 but the 09:40 time is odd.`, null],
+    ["number glued to words", `${noPercent}\nv95`, null],
+    ["four digits", `${noPercent}\n\n1015`, null],
+  ];
+  for (const [name, raw, want] of cases) {
+    test(name, () => {
+      expect(parseJudgeScore(raw)).toBe(want);
+    });
+  }
+});
+
+// A percentage quoted in the reasoning is not a score. One counts only after a
+// score label or on a last line of its own; the token rule leaves percentages
+// out, so the score is read from the other numbers or the reply fails to parse.
+describe("parseJudgeScore — a quoted percentage is not a score", () => {
+  const cases: Array<[string, string, number | null]> = [
+    ["quoted percent, score mid-reply", "Memory sits at 96% of its limit. Score: 95 because the cause matches.", 95],
+    ["quoted percent beside out-of-100", "Memory sits at 96% of its limit. I rate it 90/100 overall, a strong match.", 90],
+    ["labeled percent beside quoted percent", "The 5xx rate was 12% before the fix. Score: 85% for the report.", 85],
+    ["rating of", "With memory at 97% the cause is clear; rating of 80% for the report.", 80],
+    ["labeled lone percent", "I'd give it 72%", 72],
+    ["percent on its own last line", "Strong answer.\n72%", 72],
+    ["unlabeled lone percent is not a score", "Strong answer, memory at 96% is explained.", null],
+    ["unlabeled percent beside a score token", "Memory at 96% is explained; 90 overall.", 90],
+    ["two labeled percents disagree", "Score: 70% at first, then Score: 90% after a second read.", null],
+    ["out-of-100 forms disagree", "First 60/100, then 80/100.", null],
+  ];
+  for (const [name, raw, want] of cases) {
+    test(name, () => {
+      expect(parseJudgeScore(raw)).toBe(want);
+    });
+  }
+});
+
+// A judge that explains its score before giving it, as some models do despite
+// the instruction, is scored by the number on its last line.
+test("llmJudge scores a reasoned reply by its last line", async () => {
+  const reply =
+    "The report has all four sections and its root cause matches the reference. " +
+    "Memory sits at 96% and the deploy landed at 10:15; neither changes the verdict.\n\n92";
+  const judge = llmJudge({ provider: new TestProvider({ responses: [reply] }), model: "judge" });
+  const got = await judge.score(mkCase({ input: "x", expected: "y" }), "z");
+  expect(got.pass).toBe(true);
+  expect(got.value).toBe(0.92);
+});
+
 // ── runner ────────────────────────────────────────────────────────────────────
 
 describe("run", () => {
@@ -684,8 +753,20 @@ describe("llmJudge — reply cut off after some text", () => {
     expect((err as Error).message).toContain("maxTokens");
   });
 
+  // A number on the line the cut stopped is no score: the line is unfinished
+  // ("Score: 8" may have been going to read 80).
+  for (const text of ["The candidate lists 3", "Reasoning first. Score: 8"]) {
+    test(`a number in the line the cut stopped is no score: ${JSON.stringify(text)}`, async () => {
+      const err = await llmJudge({ provider: new TruncatingJudge(text), model: "x" })
+        .score(mkCase({ input: "q" }), "a")
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(EvalError);
+      expect((err as Error).message).toContain("maxTokens");
+    });
+  }
+
   test("a score given before the cut still counts", async () => {
-    const got = await llmJudge({ provider: new TruncatingJudge("Reasoning first. Score: 80"), model: "x" }).score(
+    const got = await llmJudge({ provider: new TruncatingJudge("**Score:** 80\n\nReasoning: the answer covers"), model: "x" }).score(
       mkCase({ input: "q" }),
       "a",
     );

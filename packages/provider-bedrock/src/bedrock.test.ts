@@ -188,6 +188,27 @@ describe("BedrockProvider.generate", () => {
   });
 });
 
+describe("provider tools", () => {
+  // Bedrock's Converse API runs no provider tools: a request that declares one
+  // fails before it is sent.
+  test("a request with providerTools is unsupported and never sent", async () => {
+    let sent = 0;
+    const url = serve(() => {
+      sent++;
+      return new Response("{}", { status: 200 });
+    });
+    const p = newBedrock({ ...CREDS, baseURL: url });
+    const req = {
+      model: "m",
+      messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "hi" }] }],
+      providerTools: [{ kind: "web_search" as const }],
+    };
+    await expect(p.generate(req)).rejects.toBeInstanceOf(UnsupportedError);
+    await expect(collectStream(p.stream(req))).rejects.toBeInstanceOf(UnsupportedError);
+    expect(sent).toBe(0);
+  });
+});
+
 describe("BedrockProvider.stream", () => {
   test("decodes an event-stream sequence that collectStream reassembles", async () => {
     const frames = concatAll([

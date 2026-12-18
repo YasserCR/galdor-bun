@@ -18,10 +18,11 @@ import {
   Role,
   type StopReason,
   type ToolCall,
-  textPart,
-  thinkingPart,
   type Usage,
 } from "@galdor/core/schema";
+import { builtinTools, builtinWirePart, candidateMessage, hasGeminiBuiltinParts, interleaveCalls, synthToolID } from "./providertools.ts";
+
+export { synthToolID };
 
 /** Build a typed invalid-request error for a request that cannot be lowered to the wire. */
 function invalidRequest(message: string): InvalidRequestError {
@@ -67,6 +68,39 @@ export interface WirePart {
    * with.
    */
   thoughtSignature?: string;
+  /**
+   * Built-in tool parts: code the model ran and its result, and the calls and
+   * responses of other built-in tools, which the response carries when
+   * `toolConfig.includeServerSideToolInvocations` is set.
+   */
+  executableCode?: WireExecutableCode;
+  codeExecutionResult?: WireCodeResult;
+  toolCall?: WireServerCall;
+  toolResponse?: WireServerResponse;
+}
+
+interface WireExecutableCode {
+  language?: string;
+  code?: string;
+  id?: string;
+}
+
+interface WireCodeResult {
+  outcome?: string;
+  output?: string;
+  id?: string;
+}
+
+interface WireServerCall {
+  toolType?: string;
+  args?: JSONValue;
+  id?: string;
+}
+
+interface WireServerResponse {
+  toolType?: string;
+  response?: JSONValue;
+  id?: string;
 }
 
 /** A Gemini content block: an optional role ("user" or "model") and its ordered parts. */
@@ -86,8 +120,13 @@ interface WireFuncDecl {
   parametersJsonSchema?: unknown;
 }
 
-interface WireTool {
+/**
+ * One entry of the request's `tools`: function declarations, or a built-in
+ * tool's declaration (`{"googleSearch":{}}` and the like) sent as is.
+ */
+export interface WireTool {
   functionDeclarations?: WireFuncDecl[];
+  [key: string]: unknown;
 }
 
 interface WireFCCfg {
@@ -97,6 +136,11 @@ interface WireFCCfg {
 
 interface WireToolConfig {
   functionCallingConfig?: WireFCCfg;
+  /**
+   * Returns built-in tool calls and responses as parts. Required to combine
+   * built-in tools with function calling.
+   */
+  includeServerSideToolInvocations?: boolean;
 }
 
 /**
@@ -152,6 +196,28 @@ interface WireCandidate {
   content?: WireContent;
   finishReason?: string;
   index?: number;
+  /** What Google Search did for the reply. */
+  groundingMetadata?: WireGrounding;
+  /** What URL context did for the reply. */
+  urlContextMetadata?: WireURLContext;
+}
+
+/**
+ * Google Search grounding metadata. A support's segment offsets are UTF-8 byte
+ * offsets into the part `partIndex` names.
+ */
+export interface WireGrounding {
+  webSearchQueries?: string[];
+  groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+  groundingSupports?: Array<{
+    segment?: { partIndex?: number; startIndex?: number; endIndex?: number; text?: string };
+    groundingChunkIndices?: number[];
+  }>;
+}
+
+/** URL context metadata: the URLs read and how each read went. */
+export interface WireURLContext {
+  urlMetadata?: Array<{ retrievedUrl?: string; urlRetrievalStatus?: string }>;
 }
 
 /** Prompt-level feedback; a non-empty {@code blockReason} means the safety filter rejected the prompt. */
@@ -213,6 +279,14 @@ function partsToWire(parts: ContentPart[]): WirePart[] {
         if (!p.image) throw invalidRequest("google: image part with nil image");
         out.push({ inlineData: imageToWire(p.image) });
         break;
+      case ContentType.ProviderToolCall:
+      case ContentType.ProviderToolResult: {
+        // Built-in tool parts go back as Gemini sent them, with their thought
+        // signatures; another API's parts are left out.
+        const wp = builtinWirePart(p);
+        if (wp) out.push(wp);
+        break;
+      }
       case ContentType.Thinking:
         // Reasoning parts are model output, not input: never echo them back.
         continue;
@@ -251,19 +325,6 @@ function toolResponseJSON(text: string): JSONValue {
     }
   }
   return { result: text };
-}
-
-/**
- * Build a stable, parseable ID for a function call coming back from Gemini.
- * The format embeds the function name so a later tool result can recover it,
- * since Gemini matches tool results by name rather than by an opaque call ID.
- *
- * @param name - The function (tool) name from the model's call.
- * @param partIndex - Index of the call among the candidate's parts, for uniqueness.
- * @returns An ID of the form {@code gfc_<index>_<name>}.
- */
-export function synthToolID(name: string, partIndex: number): string {
-  return `gfc_${partIndex}_${name}`;
 }
 
 function buildGenerationConfig(req: Request): WireGenerationCfg | undefined {
@@ -312,13 +373,16 @@ function buildGenerationConfig(req: Request): WireGenerationCfg | undefined {
 /**
  * Translate a galdor {@link Request} into the Gemini {@link GenerateRequest}
  * shape. System messages are hoisted into systemInstruction (and concatenated
- * when there is more than one); assistant tool calls become functionCall parts;
- * and tool-role messages are folded back onto a "user" content block as
- * functionResponse parts, merged into the trailing user block when possible.
+ * when there is more than one); assistant tool calls become functionCall parts,
+ * placed among Gemini's built-in tool parts where the reply had them; provider
+ * tools become built-in tool entries; and tool-role messages are folded back
+ * onto a "user" content block as functionResponse parts, merged into the
+ * trailing user block when possible.
  *
  * @param req - The provider-agnostic request to translate.
  * @returns The Gemini request body ready to serialize.
  * @throws {Error} When the model is empty, an image part is malformed, or a content type/role is unsupported.
+ * @throws {UnsupportedError} When a provider tool's kind has no Gemini tool and no native declaration.
  */
 export function buildRequest(req: Request): GenerateRequest {
   if (req.model === "") throw invalidRequest("google: model is required");
@@ -347,14 +411,24 @@ export function buildRequest(req: Request): GenerateRequest {
         out.contents.push({ role: "user", parts: partsToWire(m.content) });
         break;
       case Role.Assistant: {
-        const parts = partsToWire(m.content);
-        for (const tc of m.toolCalls ?? []) {
-          // The signature goes back on the part it came with: Gemini 3
-          // refuses the request otherwise.
-          parts.push({
-            functionCall: { name: tc.name, ...(tc.arguments !== undefined ? { args: tc.arguments } : {}) },
-            ...(tc.signature ? { thoughtSignature: tc.signature } : {}),
-          });
+        // The signature goes back on the part it came with: Gemini 3 refuses
+        // the request otherwise.
+        const callPart = (tc: ToolCall): WirePart => ({
+          functionCall: { name: tc.name, ...(tc.arguments !== undefined ? { args: tc.arguments } : {}) },
+          ...(tc.signature ? { thoughtSignature: tc.signature } : {}),
+        });
+        let parts: WirePart[];
+        if (hasGeminiBuiltinParts(m.content)) {
+          // Built-in tool parts and function calls go back in the order the
+          // reply had them.
+          parts = interleaveCalls(
+            m.content.map((p) => partsToWire([p])),
+            m.toolCalls ?? [],
+            callPart,
+          );
+        } else {
+          parts = partsToWire(m.content);
+          for (const tc of m.toolCalls ?? []) parts.push(callPart(tc));
         }
         out.contents.push({ role: "model", parts });
         break;
@@ -389,8 +463,16 @@ export function buildRequest(req: Request): GenerateRequest {
     out.tools = [{ functionDeclarations: decls }];
   }
 
+  const builtin = builtinTools(req.providerTools, invalidRequest);
+  if (builtin.length > 0) out.tools = [...(out.tools ?? []), ...builtin];
+
   const tc = toolConfigFromChoice(req.toolChoice);
   if (tc) out.toolConfig = tc;
+  // Built-in tools combine with function calling only when their calls and
+  // responses come back as parts.
+  if (builtin.length > 0 && req.tools && req.tools.length > 0) {
+    out.toolConfig = { ...out.toolConfig, includeServerSideToolInvocations: true };
+  }
 
   return out;
 }
@@ -471,46 +553,28 @@ export function normalizeFinishReason(s: string | undefined): StopReason {
 
 /**
  * Collapse a non-streaming Gemini {@link GenerateResponse} into a galdor
- * {@link Response}. The first candidate is used: its text parts become message
- * content, thought parts become thinking parts, and functionCall parts become
- * {@link ToolCall}s with synthesized IDs.
+ * {@link Response}. The first candidate is used, in part order: its text parts
+ * become message content (with the citations its grounding metadata gives),
+ * thought parts become thinking parts, built-in tool parts become provider tool
+ * parts, and functionCall parts become {@link ToolCall}s with synthesized IDs.
  *
  * @param r - The decoded response body.
  * @param raw - Optional raw response bytes, attached as {@code providerRaw} when present.
  * @returns The assembled galdor response.
  */
 export function responseFromWire(r: GenerateResponse, raw?: Uint8Array): Response {
-  const message: Message = { role: Role.Assistant, content: [] };
+  let message: Message = { role: Role.Assistant, content: [] };
   let stopReason: StopReason = "" as StopReason;
-  const toolCalls: ToolCall[] = [];
 
-  const candidates = r.candidates ?? [];
-  const c = candidates[0];
+  const c = (r.candidates ?? [])[0];
   if (c) {
     stopReason = normalizeFinishReason(c.finishReason);
-    const parts = c.content?.parts ?? [];
-    for (let i = 0; i < parts.length; i++) {
-      const p = parts[i]!;
-      if (p.functionCall) {
-        toolCalls.push({
-          id: synthToolID(p.functionCall.name, i),
-          name: p.functionCall.name,
-          arguments: p.functionCall.args ?? {},
-          ...(p.thoughtSignature ? { signature: p.thoughtSignature } : {}),
-        });
-      } else if (p.thought && p.text) {
-        // Thought summaries surface as a separate thinking part; messageText skips it.
-        message.content.push(thinkingPart(p.text));
-      } else if (p.text) {
-        message.content.push(textPart(p.text));
-      }
-    }
+    message = candidateMessage(c.content?.parts ?? [], c.groundingMetadata, c.urlContextMetadata);
   }
 
-  if (toolCalls.length > 0) message.toolCalls = toolCalls;
   return {
     message,
-    stopReason: toolAwareStop(stopReason, toolCalls.length > 0),
+    stopReason: toolAwareStop(stopReason, (message.toolCalls ?? []).length > 0),
     usage: usageFromWire(r.usageMetadata),
     model: r.modelVersion ?? "",
     ...(r.responseId ? { id: r.responseId } : {}),

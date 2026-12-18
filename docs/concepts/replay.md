@@ -64,7 +64,7 @@ One sharp edge in lenient mode: when several recordings share a fingerprint they
 
 ## Fingerprints
 
-A call is identified by a SHA-256 over the model, the prompt messages, the tool definitions and the tool choice. Object keys are sorted before hashing, so reordering fields in a tool schema doesn't invalidate a fixture.
+A call is identified by a SHA-256 over the model, the prompt messages, the tool definitions, the tool choice and the [provider tools](provider-tools.md) the request declares. Object keys are sorted before hashing, so reordering fields in a tool schema doesn't invalidate a fixture. Provider tools count only when there are some: a fixture recorded with them matches only a request that declares the same ones, and a fixture recorded without them keeps matching the requests it matched before.
 
 **Sampling parameters aren't in the fingerprint.** Changing `temperature`, `maxTokens` or `stopSequences` won't cause a mismatch — the recorded response comes back unchanged. That's convenient when tuning and misleading if you expected the fixture to notice.
 

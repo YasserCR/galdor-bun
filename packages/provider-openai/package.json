@@ -2,7 +2,7 @@
   "name": "@galdor/provider-openai",
   "version": "0.7.0",
   "type": "module",
-  "description": "OpenAI (Chat Completions and Responses APIs) provider adapter for galdor-bun. Also targets OpenAI-compatible endpoints (Groq, Together, MiniMax, Mistral, DeepSeek, vLLM, Ollama, ...) via baseURL.",
+  "description": "OpenAI (Chat Completions and Responses APIs) provider adapter for galdor-bun. Also targets OpenAI-compatible endpoints (Groq, Together, MiniMax, Mistral, vLLM, Ollama, ...) via baseURL.",
   "author": {
     "name": "Yasser Rosas",
     "email": "yassros16@gmail.com"

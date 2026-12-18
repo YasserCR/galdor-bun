@@ -3,7 +3,8 @@
  *
  * Implements the galdor {@link Provider} interface over the `/v1/messages`
  * endpoint, supporting tool use, vision input, extended thinking, prompt
- * caching, and structured output (expressed as a forced single tool call). Both
+ * caching, structured output, and web search, web fetch and code execution as
+ * provider tools. Both
  * a buffered {@link AnthropicProvider.generate} and an incremental
  * {@link AnthropicProvider.stream} path are provided; construct an instance with
  * {@link newAnthropic}.
@@ -21,7 +22,7 @@ import {
   type RunContext,
   validateRequest,
 } from "@galdor/core/provider";
-import { buildRequest, extractStructuredOutput, type MessageResponse, responseFromWire } from "./convert.ts";
+import { buildRequest, extractStructuredOutput, type MessageResponse, responseFromWire, serverToolKinds } from "./convert.ts";
 import { normalizeHTTPError } from "./errors.ts";
 import { forcedToolChoiceUnsupported } from "./models.ts";
 import { streamMessages } from "./stream.ts";
@@ -91,6 +92,7 @@ export class AnthropicProvider implements Provider {
       promptCaching: true,
       visionInput: true,
       reasoning: true,
+      providerTools: true,
       maxContextTokens: 200_000,
     };
   }
@@ -145,7 +147,7 @@ export class AnthropicProvider implements Provider {
         }),
       );
     }
-    let out = responseFromWire(body, rawBytes);
+    let out = responseFromWire(body, rawBytes, serverToolKinds(wire));
     // On models that take a forced tool, a json_schema request was sent as one:
     // surface its input as the message text. Other models answer the native
     // format with text, and their tool calls are the caller's own.

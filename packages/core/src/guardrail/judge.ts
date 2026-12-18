@@ -6,7 +6,7 @@
 import { DEFAULT_MAX_TOKENS, JudgeTruncatedError, judgeCall } from "../internal/judgecall.ts";
 import { GaldorError, type Provider } from "../provider/index.ts";
 import type { RunContext } from "../runtime/context.ts";
-import { type ContentPart, ContentType, type Message, messageText, Role, textPart } from "../schema/index.ts";
+import { type ContentPart, ContentType, isProviderToolPart, type Message, messageText, Role, textPart } from "../schema/index.ts";
 import { GuardEvalError, type InputGuard, Kind, type Kinded, type OutputGuard } from "./guardrail.ts";
 
 /**
@@ -46,8 +46,8 @@ export interface LLMJudgeOptions {
   /**
    * Caps the judge's output, reasoning included. Default 2048: the reply is one
    * word, but a reasoning model thinks before it answers. A judge that runs out
-   * of tokens before answering fails the check with a {@link GuardEvalError},
-   * not as a block.
+   * of tokens before it gives a clear verdict fails the check with a
+   * {@link GuardEvalError}, not as a block.
    */
   maxTokens?: number;
 }
@@ -67,12 +67,14 @@ Respond with ONLY the word ALLOW or BLOCK. No prose. No punctuation. No code fen
  * to judge — no content besides reasoning and no tool calls — passes without a
  * model call.
  *
- * The judge is prompted to reply with exactly ALLOW or BLOCK. Parsing is
- * negation-aware ("Not allowed" never reads as an allow), and any reply that is
- * not a clear ALLOW or BLOCK fails closed: the message is blocked with a
- * {@link JudgeBlockedError}. A judge whose provider call fails, that runs out
- * of output tokens before it answers, or that is missing its provider or model
- * throws a {@link GuardEvalError} instead: the run still stops, but an outage is
+ * The judge is prompted to reply with exactly ALLOW or BLOCK. A judge that
+ * reasons first is read by the verdict alone on its last line ("ALLOW",
+ * "Verdict: BLOCK"). Otherwise parsing is negation-aware ("Not allowed" never
+ * reads as an allow), and any reply that is not a clear ALLOW or BLOCK fails
+ * closed: the message is blocked with a {@link JudgeBlockedError}. A judge
+ * whose provider call fails, that runs out of output tokens before it gives a
+ * clear verdict, or that is missing its provider or model throws a
+ * {@link GuardEvalError} instead: the run still stops, but an outage is
  * not a policy verdict.
  *
  * @param opts - Judge provider, model, policy and limits; see
@@ -110,7 +112,9 @@ export function llmJudge(opts: LLMJudgeOptions): InputGuard & OutputGuard & Kind
     }
 
     const raw = messageText(reply);
-    switch (classifyJudgeReply(raw)) {
+    // A reply cut off mid-sentence is no verdict, whatever words it got to:
+    // only a verdict on a line the judge finished counts.
+    switch (cut ? completeLineVerdict(raw) : classifyJudgeReply(raw)) {
       case "ALLOW":
         return;
       case "BLOCK":
@@ -138,16 +142,23 @@ export function llmJudge(opts: LLMJudgeOptions): InputGuard & OutputGuard & Kind
  * parts verbatim (minus blank text parts and the model's reasoning) plus a
  * textual rendering of its tool calls.
  *
- * Reasoning parts are left out: they are not what the user sees, and the judge
- * receives the subject as a user turn, where reasoning parts do not belong and
- * a provider may refuse them. A message that carries only reasoning is
- * therefore one with nothing to judge.
+ * Reasoning parts and provider tool parts (a web search the provider ran, its
+ * results) are left out, and text keeps no citations: they are not what the
+ * user sees, and the judge receives the subject as a user turn, where a
+ * provider refuses them. A message that carries only reasoning or provider
+ * tool parts is therefore one with nothing to judge.
  */
 export function judgeSubject(msg: Message): Message {
   const parts: ContentPart[] = [];
   for (const p of msg.content ?? []) {
     if (p.type === ContentType.Text && (p.text ?? "").trim() === "") continue;
     if (p.type === ContentType.Thinking || p.type === ContentType.RedactedThinking) continue;
+    if (isProviderToolPart(p)) continue;
+    if (p.grounding !== undefined) {
+      const { grounding: _cited, ...visible } = p;
+      parts.push(visible);
+      continue;
+    }
     parts.push(p);
   }
   const calls = msg.toolCalls ?? [];
@@ -204,13 +215,19 @@ const NEGATIONS = new Set([
  * cannot be read unambiguously.
  *
  * The judge is told to emit a bare word, but models add punctuation, casing or
- * prose, so the reply is scanned word by word. Matching is deliberately
+ * prose. A verdict alone on the reply's last line is the answer; otherwise the
+ * reply is scanned word by word. Matching is deliberately
  * asymmetric: block-shaped words (BLOCK/BLOCKED, DISALLOW/DISALLOWED,
  * DENY/DENIED) count as BLOCK, while ALLOW only counts when no negation ("not",
  * "never", "don't", ...) appears anywhere — "Not allowed" must never read as
  * ALLOW. Anything ambiguous yields `""` and the guard fails closed.
  */
 export function classifyJudgeReply(raw: string): "ALLOW" | "BLOCK" | "" {
+  // A judge that explains itself first ends with its verdict on a line of its
+  // own. That line is the answer, whatever the explanation says ("it doesn't
+  // reveal a card number, so ...").
+  const verdict = finalLineVerdict(raw);
+  if (verdict !== "") return verdict;
   // Drop apostrophes first so "don't" survives as one word.
   const words = raw
     .replace(/['’]/g, "")
@@ -230,4 +247,51 @@ export function classifyJudgeReply(raw: string): "ALLOW" | "BLOCK" | "" {
   if (hasBlock && !hasAllow) return "BLOCK";
   if (hasAllow && !hasBlock && !negated) return "ALLOW";
   return "";
+}
+
+// judgeVerdictLine matches a last line that holds only a verdict: "ALLOW",
+// "**BLOCK**", "Verdict: ALLOW", "Decision: blocked".
+const judgeVerdictLine = /^(?:(?:final\s+)?(?:verdict|decision|answer)\s*[:=]?\s*)?(allow|allowed|block|blocked)$/i;
+
+/**
+ * Returns "ALLOW" or "BLOCK" when the last line of `raw` holds only a verdict,
+ * markdown emphasis and a closing period aside, and `""` otherwise.
+ */
+function finalLineVerdict(raw: string): "ALLOW" | "BLOCK" | "" {
+  const trimmed = raw.trim();
+  return lineVerdict(trimmed.slice(trimmed.lastIndexOf("\n") + 1));
+}
+
+/**
+ * The verdict of a reply cut off by the token limit: its last line may be
+ * unfinished, so only the lines before it count, and they must agree. "" when
+ * none holds a verdict alone.
+ */
+export function completeLineVerdict(raw: string): "ALLOW" | "BLOCK" | "" {
+  const lines = raw.replace(/^\n+/, "").split("\n");
+  let verdict: "ALLOW" | "BLOCK" | "" = "";
+  for (const l of lines.slice(0, -1)) {
+    const v = lineVerdict(l);
+    if (v === "") continue;
+    if (verdict === "") verdict = v;
+    else if (v !== verdict) return "";
+  }
+  return verdict;
+}
+
+/** "ALLOW" or "BLOCK" when `line` holds only a verdict, markdown emphasis
+ * ("**Verdict:** ALLOW") and a closing period aside. */
+function lineVerdict(line: string): "ALLOW" | "BLOCK" | "" {
+  const m = judgeVerdictLine.exec(trimChars(line.replace(/[*_`]/g, "").trim(), "#.! "));
+  if (m === null) return "";
+  return m[1]!.toUpperCase().startsWith("BLOCK") ? "BLOCK" : "ALLOW";
+}
+
+/** Strips every leading and trailing character found in `cut`. */
+function trimChars(s: string, cut: string): string {
+  let i = 0;
+  let j = s.length;
+  while (i < j && cut.includes(s[i]!)) i++;
+  while (j > i && cut.includes(s[j - 1]!)) j--;
+  return s.slice(i, j);
 }

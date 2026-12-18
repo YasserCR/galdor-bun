@@ -21,6 +21,7 @@ const PUBLISHABLE = [
   "provider-openai",
   "provider-google",
   "provider-bedrock",
+  "provider-deepseek",
   "memory-s3vectors",
   "memory-sqlite",
   "memory-okf",

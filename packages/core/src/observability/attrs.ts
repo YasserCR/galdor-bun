@@ -106,6 +106,13 @@ export const AttrGaldorSpanLabel = "galdor.span.label";
 export const AttrGaldorStopReason = "galdor.response.stop_reason";
 /** The request's tool choice. Recorded only with `captureContent`; replay needs it. */
 export const AttrGaldorToolChoice = "galdor.request.tool_choice";
+/**
+ * The request's provider tools, JSON-encoded. Recorded only with
+ * `captureContent`; replay folds them into its fingerprint.
+ */
+export const AttrGaldorProviderTools = "galdor.request.provider_tools";
+/** Web searches a provider tool ran for the reply (`Usage.webSearches`). */
+export const AttrGaldorUsageWebSearches = "galdor.usage.web_searches";
 /** Byte length of the tool's JSON-encoded input. */
 export const AttrGaldorToolInputSize = "galdor.tool.input_size_bytes";
 /** Byte length of the tool's JSON-encoded output. */
