@@ -5,6 +5,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { window } from "@galdor/core/compact";
 import { defineOutputGuard } from "@galdor/core/guardrail";
 import { AuthError, type Capabilities, type Provider, type Request, type Response, TransientError } from "@galdor/core/provider";
@@ -144,6 +145,8 @@ const input = (text: string, extra: Partial<Input> = {}): Input => ({ model: "m"
 const serverOptions = (extraArgs: string[] = []) => {
   const path = process.env.TEMPORAL_CLI_PATH;
   const dir = process.env.TEMPORAL_DOWNLOAD_DIR;
+  // The download fails when the directory is missing, as on a CI cache miss.
+  if (!path && dir) mkdirSync(dir, { recursive: true });
   const executable = path
     ? { type: "existing-path" as const, path }
     : { type: "cached-download" as const, ...(dir ? { downloadDir: dir } : {}) };
