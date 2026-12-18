@@ -11,6 +11,8 @@ hygiene (docs, build metadata).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
 ### Security
 
 - **`zod` raised to `^4.6.6`** in every package that depends on it. Earlier
