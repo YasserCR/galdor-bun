@@ -201,6 +201,19 @@ bun run lint
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the commit conventions and DCO
 sign-off.
 
+## Sponsor
+
+galdor for TypeScript is maintained on my own time and stays Apache 2.0, with
+no paid tiers, no license keys, and no telemetry you have to opt out of.
+Sponsorship pays for the unglamorous parts: protocol conformance for the MCP
+and A2A servers, provider parity between the Go and TypeScript
+implementations, documentation, and the road to a stable 1.0 API.
+
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/YasserCR)
+
+If you would rather not give money, starring the repo, filing well-reproduced
+issues, and improving the docs are just as useful.
+
 ## License
 
 Apache-2.0.
