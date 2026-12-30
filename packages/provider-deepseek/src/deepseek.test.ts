@@ -10,6 +10,7 @@ import {
   UnsupportedError,
 } from "@galdor/core/provider";
 import {
+  type ContentPart,
   ContentType,
   imagePartData,
   type Message,
@@ -311,4 +312,23 @@ describe("errors", () => {
       UnsupportedError,
     );
   });
+});
+
+describe("blank text beside an image", () => {
+  const img = imagePartData(new Uint8Array([1, 2]), "image/png");
+  const image = { type: "image_url", image_url: { url: "data:image/png;base64,AQI=" } };
+  const cases: [string, ContentPart[], unknown[]][] = [
+    ["empty text before the image", [textPart(""), img], [image]],
+    ["white space beside the image", [textPart(" \n\t"), img, textPart(" ")], [image]],
+    [
+      "text kept verbatim and in order",
+      [textPart(" look "), img, textPart("and this")],
+      [{ type: "text", text: " look " }, image, { type: "text", text: "and this" }],
+    ],
+  ];
+  for (const [name, content, want] of cases) {
+    test(name, () => {
+      expect(messageToWire({ role: "user", content })[0]?.content as unknown).toEqual(want);
+    });
+  }
 });

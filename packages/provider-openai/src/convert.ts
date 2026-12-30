@@ -169,6 +169,11 @@ function partsToWire(parts: ContentPart[]): WireContentPart[] {
   for (const p of parts) {
     switch (p.type) {
       case ContentType.Text:
+        // Skip a blank part rather than send a text part with no text: the API
+        // rejects the whole turn, and since the turn stays in the history, every
+        // later request of the thread too. This happens with an image sent with
+        // no caption. Text with content is sent verbatim.
+        if ((p.text ?? "").trim() === "") continue;
         out.push({ type: "text", text: p.text ?? "" });
         break;
       case ContentType.Image:
@@ -225,7 +230,12 @@ function messageToWire(m: Message): WireMessage {
   } else if (allText) {
     wm.content = messageText(m);
   } else {
-    wm.content = partsToWire(m.content);
+    const parts = partsToWire(m.content);
+    // Only reasoning and blank text left: with tool calls it is a
+    // tool-call-only turn; without them it is sent as an empty text message
+    // is, content "", never an empty list.
+    if (parts.length > 0) wm.content = parts;
+    else if (toolCalls.length === 0) wm.content = "";
   }
 
   return wm;

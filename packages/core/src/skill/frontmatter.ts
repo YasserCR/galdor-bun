@@ -66,8 +66,17 @@ class Parser {
   i = 0;
   constructor(readonly lines: string[]) {}
 
+  /** Report a problem on the line the parser is looking at. */
   err(msg: string): Error {
-    return new Error(`invalid YAML in frontmatter (line ${this.i + 2}): ${msg}`);
+    return this.errAt(this.i, msg);
+  }
+
+  /**
+   * Report a problem on `lines[i]`. `lines[0]` is the document's second line,
+   * the first one after the opening `---`.
+   */
+  errAt(i: number, msg: string): Error {
+    return new Error(`invalid YAML in frontmatter (line ${i + 2}): ${msg}`);
   }
 
   line(i = this.i): string {
@@ -84,24 +93,27 @@ class Parser {
   }
 
   /**
-   * Parse the value that follows `key:` on the current key line (`rest`) and
-   * any continuation lines indented deeper than `parent`.
+   * Parse the value that follows `key:` or `-` on the line just consumed
+   * (`rest`) and any continuation lines indented deeper than `parent`.
    */
   value(rest: string, parent: number): FrontValue {
-    rest = rest.trim();
-    if (rest === "" || rest.startsWith("#")) return this.nested(parent);
+    const at = this.i - 1; // the line rest came from
+    // Keep trailing white space: in a quoted value, "\ " or "\<tab>" at the
+    // end of the line is an escape, not an escaped line break.
+    rest = rest.replace(/^[ \t]+/, "");
+    if (rest.trim() === "" || rest.startsWith("#")) return this.nested(parent);
     const c = rest[0];
-    if (c === "|" || c === ">") return scalar(this.block(rest, parent));
-    if (c === '"' || c === "'") return scalar(this.quoted(rest, parent));
+    if (c === "|" || c === ">") return scalar(this.block(rest, parent, at));
+    if (c === '"' || c === "'") return scalar(this.quoted(rest, parent, at));
     if (c === "[") {
       try {
         return { kind: "seq", seq: flowSeq(rest) };
       } catch (e) {
-        throw this.err((e as Error).message);
+        throw this.errAt(at, (e as Error).message);
       }
     }
-    if (c === "{") return this.flowMap(rest);
-    if (c === "&" || c === "*" || c === "!") throw this.err("anchors, aliases and tags are not supported");
+    if (c === "{") return this.flowMap(rest, at);
+    if (c === "&" || c === "*" || c === "!") throw this.errAt(at, "anchors, aliases and tags are not supported");
     return scalar(this.plain(rest, parent));
   }
 
@@ -119,9 +131,10 @@ class Parser {
       for (this.skipBlank(); this.i < this.lines.length && indentOf(this.line()) === ind; this.skipBlank()) {
         const t = this.line().trim();
         if (t !== "-" && !t.startsWith("- ")) throw this.err("expected a sequence item");
+        const item = this.i;
         this.i++;
         const v = this.value(t.slice(1), ind);
-        if (v.kind !== "scalar") throw this.err("nested collections are not supported");
+        if (v.kind !== "scalar") throw this.errAt(item, "nested collections are not supported");
         seq.push(v.scalar);
       }
       if (this.i < this.lines.length && indentOf(this.line()) > parent) throw this.err("unexpected indentation");
@@ -132,9 +145,10 @@ class Parser {
       const kv = splitKey(this.line().trim());
       if (!kv) throw this.err('expected "key: value"');
       if (map.has(kv.key)) throw this.err(`duplicate key ${JSON.stringify(kv.key)}`);
+      const entry = this.i;
       this.i++;
       const sub = this.value(kv.rest, ind);
-      if (sub.kind !== "scalar") throw this.err("nested collections are not supported");
+      if (sub.kind !== "scalar") throw this.errAt(entry, "nested collections are not supported");
       map.set(kv.key, sub.scalar);
     }
     if (this.i < this.lines.length && indentOf(this.line()) > parent) throw this.err("unexpected indentation");
@@ -154,8 +168,8 @@ class Parser {
     return parts.join(" ");
   }
 
-  /** Read a literal (`|`) or folded (`>`) block scalar. */
-  block(header: string, parent: number): string {
+  /** Read a literal (`|`) or folded (`>`) block scalar whose header is on `lines[at]`. */
+  block(header: string, parent: number, at: number): string {
     const h = stripComment(header);
     const folded = h[0] === ">";
     let chomp = "";
@@ -163,7 +177,7 @@ class Parser {
     for (const c of h.slice(1)) {
       if (c === "-" || c === "+") chomp = c;
       else if (c >= "1" && c <= "9") explicit = Number(c);
-      else throw this.err(`invalid block scalar header ${JSON.stringify(h)}`);
+      else throw this.errAt(at, `invalid block scalar header ${JSON.stringify(h)}`);
     }
     let raw: string[] = [];
     let ind = explicit > 0 ? parent + explicit : 0;
@@ -212,41 +226,54 @@ class Parser {
     return `${s}\n`;
   }
 
-  /** Read a single- or double-quoted scalar, which may continue over several lines. */
-  quoted(first: string, parent: number): string {
+  /**
+   * Read a single- or double-quoted scalar that opens on `lines[at]` and may
+   * continue over several lines. Errors in the value itself are reported on the
+   * line it opens on.
+   */
+  quoted(first: string, parent: number, at: number): string {
     const q = first[0] as '"' | "'";
     let text = first.slice(1);
     for (;;) {
       const end = closingQuote(text, q);
       if (end >= 0) {
         const tail = text.slice(end + 1).trim();
-        if (tail !== "" && !tail.startsWith("#")) throw this.err("unexpected text after quoted value");
-        return unquote(text.slice(0, end), q, this);
+        // The closing quote is on the last line consumed.
+        if (tail !== "" && !tail.startsWith("#")) throw this.errAt(this.i - 1, "unexpected text after quoted value");
+        try {
+          return unquote(text.slice(0, end), q);
+        } catch (e) {
+          throw this.errAt(at, (e as Error).message);
+        }
       }
-      if (this.i >= this.lines.length) throw this.err("unterminated quoted value");
+      if (this.i >= this.lines.length) throw this.errAt(at, "unterminated quoted value");
       const l = this.line();
-      if (l.trim() !== "" && indentOf(l) <= parent) throw this.err("unterminated quoted value");
+      if (l.trim() !== "" && indentOf(l) <= parent) throw this.errAt(at, "unterminated quoted value");
       this.i++;
-      text += `\n${l.trim()}`;
+      // Leading white space of a continuation line is not content. Trailing
+      // white space is left for unquote, which decides by whether the line
+      // break after it is escaped.
+      text += `\n${l.replace(/^[ \t]+/, "")}`;
     }
   }
 
-  flowMap(rest: string): FrontValue {
+  /** Read a `{k: v, ...}` mapping written on `lines[at]`. */
+  flowMap(rest: string, at: number): FrontValue {
     const body = stripComment(rest);
-    if (!body.endsWith("}")) throw this.err("flow mappings must close on the same line");
+    if (!body.endsWith("}")) throw this.errAt(at, "flow mappings must close on the same line");
     const map = new Map<string, string>();
     const inner = body.slice(1, -1).trim();
     if (inner === "") return { kind: "map", map };
     for (const item of inner.split(",")) {
       const kv = splitKey(item.trim());
-      if (!kv) throw this.err('expected "key: value" in flow mapping');
+      if (!kv) throw this.errAt(at, 'expected "key: value" in flow mapping');
       let s: string;
       try {
         s = flowScalar(kv.rest.trim());
       } catch (e) {
-        throw this.err((e as Error).message);
+        throw this.errAt(at, (e as Error).message);
       }
-      if (map.has(kv.key)) throw this.err(`duplicate key ${JSON.stringify(kv.key)}`);
+      if (map.has(kv.key)) throw this.errAt(at, `duplicate key ${JSON.stringify(kv.key)}`);
       map.set(kv.key, s);
     }
     return { kind: "map", map };
@@ -267,7 +294,7 @@ function flowScalar(s: string): string {
   if (q === '"' || q === "'") {
     const end = closingQuote(s.slice(1), q);
     if (end < 0 || end !== s.length - 2) throw new Error(`malformed quoted value ${s}`);
-    return unquote(s.slice(1, end + 1), q, null);
+    return unquote(s.slice(1, end + 1), q);
   }
   if ("[{&*!".includes(s[0] ?? "")) throw new Error(`unsupported flow value ${s}`);
   return s;
@@ -284,7 +311,7 @@ function splitKey(line: string): { key: string; rest: string } | null {
     if (end < 0) return null;
     let key: string;
     try {
-      key = unquote(line.slice(1, end + 1), q, null);
+      key = unquote(line.slice(1, end + 1), q);
     } catch {
       return null;
     }
@@ -317,28 +344,67 @@ function closingQuote(s: string, q: string): number {
 const ESCAPE_LEN: Record<string, number> = { x: 2, u: 4, U: 8 };
 
 /**
- * Decode the inside of a quoted scalar. Line breaks inside the quotes fold to
- * spaces, and a blank line folds to a newline, as in YAML.
+ * Decode the inside of a quoted scalar, whose lines are joined with "\n" and
+ * have no leading white space. It follows YAML 1.2 flow folding (spec 7.3):
+ * white space before a line break is dropped, a line break folds to a space,
+ * and each empty line stands for one line break. In double quotes, a backslash
+ * at the end of a line escapes the break: the lines join with nothing between
+ * them, and the white space before the backslash is kept.
+ *
+ * @throws Error naming the bad escape; the caller adds the line.
  */
-function unquote(s: string, q: string, p: Parser | null): string {
-  const fail = (msg: string): Error => (p ? p.err(msg) : new Error(msg));
-  s = foldLines(s);
-  if (q === "'") return s.replaceAll("''", "'");
+function unquote(s: string, q: string): string {
   let b = "";
+  let ws = 0; // white space read but not yet written: dropped at a line break
+  const flushWS = (i: number): void => {
+    b += s.slice(i - ws, i);
+    ws = 0;
+  };
   for (let i = 0; i < s.length; i++) {
     const c = s[i] ?? "";
-    if (c !== "\\") {
+    if (c === " " || c === "\t") {
+      ws++;
+      continue;
+    }
+    if (c === "\n") {
+      ws = 0;
+      let empty = 0;
+      while (s[i + 1] === "\n") {
+        empty++;
+        i++;
+      }
+      b += empty === 0 ? " " : "\n".repeat(empty);
+      continue;
+    }
+    if (q === "'" && c === "'") {
+      // Only "''" can appear inside single quotes; it stands for one quote.
+      flushWS(i);
+      b += "'";
+      i++;
+      continue;
+    }
+    if (q !== '"' || c !== "\\") {
+      flushWS(i);
       b += c;
       continue;
     }
+    flushWS(i);
     i++;
-    if (i >= s.length) throw fail("trailing backslash in quoted value");
+    if (i >= s.length) throw new Error("trailing backslash in quoted value");
     const e = s[i] ?? "";
     switch (e) {
+      case "\n":
+        // Escaped line break; empty lines after it still count.
+        while (s[i + 1] === "\n") {
+          b += "\n";
+          i++;
+        }
+        break;
       case "n":
         b += "\n";
         break;
       case "t":
+      case "\t":
         b += "\t";
         break;
       case "r":
@@ -357,37 +423,21 @@ function unquote(s: string, q: string, p: Parser | null): string {
       case "u":
       case "U": {
         const n = ESCAPE_LEN[e] ?? 0;
-        if (i + n >= s.length) throw fail("short escape in quoted value");
+        if (i + n >= s.length) throw new Error("short escape in quoted value");
         const hex = s.slice(i + 1, i + 1 + n);
         const cp = /^[0-9a-fA-F]+$/.test(hex) ? Number.parseInt(hex, 16) : Number.NaN;
         if (!Number.isFinite(cp) || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
-          throw fail("invalid escape in quoted value");
+          throw new Error("invalid escape in quoted value");
         }
         b += String.fromCodePoint(cp);
         i += n;
         break;
       }
       default:
-        throw fail(`unknown escape \\${e} in quoted value`);
+        throw new Error(`unknown escape \\${e} in quoted value`);
     }
   }
-  return b;
-}
-
-function foldLines(s: string): string {
-  if (!s.includes("\n")) return s;
-  const lines = s.split("\n");
-  let b = "";
-  lines.forEach((l, i) => {
-    if (i > 0) {
-      if (l === "") {
-        b += "\n";
-        return;
-      }
-      if (lines[i - 1] !== "") b += " ";
-    }
-    b += l;
-  });
+  flushWS(s.length);
   return b;
 }
 

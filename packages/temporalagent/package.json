@@ -1,6 +1,6 @@
 {
   "name": "@galdor/temporalagent",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
   "description": "galdor-bun temporalagent: run an agent as a durable Temporal workflow, with model and tool calls as activities.",
   "author": {

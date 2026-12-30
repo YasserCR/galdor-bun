@@ -306,6 +306,11 @@ function inputContent(parts: ContentPart[]): string | RespContent[] {
   const out: RespContent[] = [];
   for (const p of parts) {
     if (p.type === ContentType.Text) {
+      // Skip a blank part rather than send an input_text with no text: the
+      // API rejects the whole turn, and since the turn stays in the history,
+      // every later request of the thread too. This happens with an image
+      // sent with no caption. Text with content is sent verbatim.
+      if ((p.text ?? "").trim() === "") continue;
       out.push({ type: "input_text", text: p.text ?? "" });
     } else if (p.type === ContentType.Image) {
       if (!p.image) throw invalidRequest("openai: image part with nil image");

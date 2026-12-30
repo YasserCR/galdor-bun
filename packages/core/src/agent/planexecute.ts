@@ -1,7 +1,8 @@
 /**
  * The Plan-and-Execute agent loop.
  *
- *   START -> plan -> execute -> replan -> (execute | END)
+ *   START -> plan -> (execute | END)
+ *   execute -> replan -> (execute | END)
  *
  * The planner emits an initial JSON list of steps. The executor runs each step
  * through an inner ReAct sub-agent equipped with the configured tools. After
@@ -214,6 +215,10 @@ export function newPlanAndExecute(cfg: PlanExecuteConfig): Runnable<PlanExecuteS
     return { ...s, iter, plan: parsed.plan };
   };
 
+  // An empty initial plan is valid (see parsePlan): the loop ends without
+  // running a step and final stays empty.
+  const afterPlan: Router<PlanExecuteState> = (s) => (s.plan.length === 0 ? END : "execute");
+
   const router: Router<PlanExecuteState> = (s) => {
     if (s.final !== "") return END;
     if (s.iter >= maxIter) return END;
@@ -226,7 +231,7 @@ export function newPlanAndExecute(cfg: PlanExecuteConfig): Runnable<PlanExecuteS
     .addNode("execute", executeNode)
     .addNode("replan", replanNode)
     .addEdge(START, "plan")
-    .addEdge("plan", "execute")
+    .addConditionalEdge("plan", afterPlan)
     .addEdge("execute", "replan")
     .addConditionalEdge("replan", router)
     .compile();
@@ -283,7 +288,8 @@ export function stripFences(s: string): string {
  * Parse a planner response into an ordered list of step strings.
  *
  * Tolerant of surrounding prose and code fences: it strips fences, trims to the
- * outermost array brackets and parses the result.
+ * outermost array brackets and parses the result. An empty array is a valid
+ * plan: the loop ends without running a step.
  *
  * @param raw - The planner's raw text output.
  * @returns The plan as an array of step strings.

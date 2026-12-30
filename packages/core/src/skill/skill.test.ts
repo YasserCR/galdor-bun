@@ -101,6 +101,56 @@ describe("parse", () => {
       expect(() => parse(doc)).toThrow();
     });
   }
+
+  // Checked through extra, which keeps the value exactly as parsed (parse
+  // trims the spec fields). YAML 1.2 spec 7.3: a backslash at the end of a
+  // line in double quotes escapes the line break, and flow folding drops
+  // white space before a line break.
+  const quotedForms: [string, string, string][] = [
+    ["double-quoted escaped line break", '"abc\\\n  def"', "abcdef"],
+    ["escaped line break keeps white space before it", '"abc \\\n  def"', "abc def"],
+    ["escaped backslash before a line break", '"abc\\\\\n  def"', "abc\\ def"],
+    ["empty line after an escaped line break", '"abc\\\n\n  def"', "abc\ndef"],
+    ["escaped space at the end of a line", '"sp\\ \n  next"', "sp  next"],
+    ["escaped tab at the end of a line", '"c\\\t\n d"', "c\t d"],
+    ["double-quoted trailing white space folds", '"abc   \n  def"', "abc def"],
+    ["single-quoted trailing white space folds", "'abc   \n  def'", "abc def"],
+    ["two blank lines fold to two newlines", '"abc\n\n\n  def"', "abc\n\ndef"],
+    ["trailing white space on the last line is kept", "'it''s\n\n  ok  '", "it's\nok  "],
+  ];
+  for (const [name, value, want] of quotedForms) {
+    test(`quoted value: ${name}`, () => {
+      const s = parse(`---\ndescription: d\nx-value: ${value}\nlicense: MIT\n---\nbody`);
+      expect(s.extra["x-value"]).toBe(want);
+      expect(s.license).toBe("MIT");
+    });
+  }
+
+  // Line 1 is the opening "---".
+  const errorLines: [string, string, number][] = [
+    ["tag on the key line", "---\ndescription: !str d\n---\n", 2],
+    ["unclosed flow mapping", "---\ndescription: d\nmetadata: {a: b\n---\n", 3],
+    ["unclosed flow sequence", "---\ndescription: d\nallowed-tools: [a, b\n---\n", 3],
+    ["flow mapping duplicate key", "---\ndescription: d\nmetadata: {a: 1, a: 2}\n---\n", 3],
+    ["invalid block header", "---\ndescription: |x\n  text\n---\n", 2],
+    ["block line under-indented", "---\ndescription: |\n    a\n  b\n---\n", 4],
+    ["text after quoted value", '---\nname: "n" extra\ndescription: d\n---\n', 2],
+    ["text after a multi-line quoted value", '---\nname: "n\n  m" extra\ndescription: d\n---\n', 3],
+    ["unknown escape", '---\ndescription: "\\q"\n---\n', 2],
+    ["unterminated quoted value", '---\ndescription: "open\nlicense: MIT\n---\n', 2],
+    ["unterminated quoted mapping value", "---\ndescription: d\nmetadata:\n  a: 'open\n---\n", 4],
+    ["unexpected top-level indentation", '---\nname: "n"\n  description: d\n---\n', 3],
+    ["sequence item expected", "---\ndescription: d\nallowed-tools:\n  - a\n  b: c\n---\n", 5],
+    ["nested sequence item", "---\ndescription: d\nallowed-tools:\n  - [a, b]\n---\n", 4],
+    ["nested mapping value", "---\ndescription: d\nmetadata:\n  a: [x]\n---\n", 4],
+    ["duplicate nested key", "---\ndescription: d\nmetadata:\n  a: b\n  a: c\n---\n", 5],
+    ["after blank and comment lines", "---\n\n# c\ndescription: !str d\n---\n", 4],
+  ];
+  for (const [name, doc, line] of errorLines) {
+    test(`error line: ${name}`, () => {
+      expect(() => parse(doc)).toThrow(`(line ${line}):`);
+    });
+  }
 });
 
 describe("validate", () => {

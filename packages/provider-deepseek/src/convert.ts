@@ -205,6 +205,11 @@ function userContent(parts: ContentPart[]): string | WireContentPart[] {
   for (const p of parts) {
     switch (p.type) {
       case ContentType.Text:
+        // Skip a blank part rather than send a text part with no text: the API
+        // rejects the whole turn, and since the turn stays in the history, every
+        // later request of the thread too. This happens with an image sent with
+        // no caption. Text with content is sent verbatim.
+        if ((p.text ?? "").trim() === "") continue;
         out.push({ type: "text", text: p.text ?? "" });
         break;
       case ContentType.Image: {

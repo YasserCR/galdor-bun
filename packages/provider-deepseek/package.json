@@ -1,6 +1,6 @@
 {
   "name": "@galdor/provider-deepseek",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
   "description": "DeepSeek (native Chat Completions API) provider adapter for galdor-bun, with thinking, web search and URL reading as provider tools.",
   "author": {

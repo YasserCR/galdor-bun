@@ -11,6 +11,43 @@ hygiene (docs, build metadata).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-29
+
+### Fixed
+
+- **`@galdor/core` agent: an empty plan ends Plan-and-Execute.** A planner
+  that returned `[]` failed the run with "execute node reached with empty
+  plan". The run now ends after the planner, with no error, no step run and
+  an empty `final`.
+- **`@galdor/core` skill: frontmatter errors name the right line.** An error
+  in the value written on a key's own line (a tag, an unclosed flow
+  collection, a bad block header, a quoted value that never closes) named the
+  line after it. Errors in a quoted value name the line it opens on.
+- **`@galdor/core` skill: quoted frontmatter values fold as YAML 1.2 does.** A
+  backslash at the end of a line inside double quotes escapes the line break,
+  so the lines join with nothing between them ("abc\" then "def" gives
+  "abcdef", not "abc def"). An escaped space or tab at the end of a line is
+  kept.
+- **`@galdor/core` memory: `Recursive` chunks stay within `size`.** With
+  `overlap` set, the text carried over from the previous chunk was added in
+  full, so a chunk could run past `size`. The carried text is now shortened to
+  fit, and text with no separator to split on is cut every `size - overlap`
+  code points so its chunks still overlap.
+- **`@galdor/core` graph: `afterRun` sees why a stream stopped.** A consumer
+  that left a stream early (`break`, `return()`) made `afterRun` get no error,
+  as for a finished run. It now gets a `RunAbortedError` carrying the signal's
+  reason, or a "stream closed by the consumer" reason when nothing was
+  aborted.
+- **`@galdor/provider-openai` and `@galdor/provider-deepseek`: an image sent
+  with no text no longer carries an empty text part.** A blank text part
+  beside an image went out as a text part with no text (`input_text` on the
+  Responses API), which the API rejects; since the message stays in the
+  history, every later request of the thread failed too. Blank text parts are
+  now left out, as `@galdor/provider-anthropic` does, and text with content is
+  sent verbatim. On Chat Completions, an assistant turn holding only reasoning
+  and blank text is sent with no content when it has tool calls and with
+  `content: ""` when it has none, never as an empty list.
+
 ## [0.7.0] - 2026-12-17
 
 ### Security

@@ -1,6 +1,6 @@
 {
   "name": "@galdor/agui",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
   "description": "galdor-bun agui: serve an agent to AG-UI front ends over server-sent events.",
   "author": {

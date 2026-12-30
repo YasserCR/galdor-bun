@@ -20,7 +20,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { runDuration, runStatus, Store, spanDuration } from "@galdor/core/store";
 import { parseYAML } from "./yaml.ts";
 
-const VERSION = "0.7.0";
+const VERSION = "0.7.1";
 
 /** True when running under the Bun runtime; false under Node (and elsewhere). */
 const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";

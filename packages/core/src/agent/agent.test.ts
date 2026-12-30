@@ -149,6 +149,22 @@ describe("Plan-and-Execute", () => {
     // planner + 1 executor turn + replanner = 3 provider calls
     expect(p.requests()).toHaveLength(3);
   });
+
+  test("an empty initial plan ends the run without an error or a step", async () => {
+    // parsePlan documents an empty array as a valid plan.
+    const p = new TestProvider({ responses: ["[]"] });
+    const r = newPlanAndExecute({ provider: p, model: "m" });
+    const final = await r.invoke({ input: "x", plan: [], past: [], final: "", iter: 0 });
+    expect(final.final).toBe("");
+    expect(final.past).toEqual([]);
+    expect(final.plan).toEqual([]);
+    expect(final.iter).toBe(0);
+    // Only the planner was called.
+    expect(p.requests()).toHaveLength(1);
+
+    const fenced = new TestProvider({ responses: ["```json\n[]\n```"] });
+    expect(await runPlanAndExecute({ provider: fenced, model: "m" }, "x")).toBe("");
+  });
 });
 
 /** Run `fn` and return what it rejected with, failing the test if it resolved. */

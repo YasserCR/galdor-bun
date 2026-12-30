@@ -64,6 +64,41 @@ describe("Recursive", () => {
     expect(chunks.map((c) => c.index)).toEqual(chunks.map((_, i) => i));
   });
 
+  test("chunks never exceed size, overlap at most overlap, and rebuild the text", () => {
+    const texts = [
+      "aaaa bbbbbbbbb cc",
+      "aaaa bbbbbbbbbb",
+      "a".repeat(25),
+      "ñ".repeat(31),
+      "😀".repeat(23),
+      "one two three four five six seven eight nine ten eleven twelve",
+      "First paragraph here.\n\nSecond one is a bit longer. It has two sentences!\nThird line? Yes.",
+      `${"word ".repeat(40)}${"x".repeat(37)}`,
+    ];
+    for (const text of texts) {
+      for (let size = 1; size <= 16; size++) {
+        for (let overlap = 0; overlap < size; overlap++) {
+          const chunks = new Recursive(size, overlap).chunk(doc(text));
+          let rebuilt = "";
+          chunks.forEach((c, i) => {
+            const rs = [...c.text];
+            if (rs.length > size) {
+              throw new Error(`size=${size} overlap=${overlap} on ${JSON.stringify(text)}: chunk ${i} has ${rs.length} code points`);
+            }
+            const carried = i === 0 ? 0 : sharedOverlap([...chunks[i - 1]!.text], rs, overlap);
+            rebuilt += rs.slice(carried).join("");
+          });
+          expect(rebuilt).toBe(text);
+        }
+      }
+    }
+  });
+
+  test("unbroken text still overlaps within size", () => {
+    const chunks = new Recursive(10, 3).chunk(doc(`${"a".repeat(7)}${"b".repeat(7)}${"c".repeat(7)}`));
+    expect(chunks.map((c) => c.text)).toEqual(["aaaaaaa", "aaabbbbbbb", "bbbccccccc"]);
+  });
+
   test("empty text yields no chunks; metadata propagates", () => {
     expect(new Recursive(10).chunk(doc(""))).toEqual([]);
     const chunks = new Recursive(5).chunk(doc("hello world", { topic: "x" }));
@@ -103,3 +138,14 @@ describe("Recursive", () => {
     ]);
   });
 });
+
+/**
+ * Length of the longest suffix of `prev`, at most `max` code points, that
+ * `next` starts with. The chunker carries exactly such a suffix.
+ */
+function sharedOverlap(prev: string[], next: string[], max: number): number {
+  for (let n = Math.min(max, prev.length, next.length); n > 0; n--) {
+    if (prev.slice(prev.length - n).join("") === next.slice(0, n).join("")) return n;
+  }
+  return 0;
+}

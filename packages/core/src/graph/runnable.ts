@@ -319,6 +319,10 @@ export class Runnable<S> {
     ctx = runBefore(opts.hooks, ctx, opts.logger, runId, initial);
 
     let runErr: unknown;
+    // Set once the run reaches END. A stream the consumer closes early (break,
+    // return) ends with no terminal event, and afterRun must not see that as a
+    // success.
+    let finished = false;
     try {
       if (opts.checkpointer && !opts.runId) {
         runErr = new CheckpointerMissingRunIDError();
@@ -345,6 +349,7 @@ export class Runnable<S> {
             yield { type: EventType.Error, node: END, state, step, error: e };
             return;
           }
+          finished = true;
           yield { type: EventType.RunEnd, node: END, state, step };
           return;
         }
@@ -424,10 +429,17 @@ export class Runnable<S> {
       runErr = e instanceof Error ? e : new NodePanicError(e, "stream");
       yield { type: EventType.Error, node: "", state, step: 0, error: runErr };
     } finally {
+      if (runErr === undefined && !finished) {
+        if (timeoutSignal?.aborted) runErr = new RunTimeoutError(0, state);
+        else runErr = new RunAbortedError(runSignal?.aborted ? runSignal.reason : STREAM_CLOSED, state);
+      }
       runAfter(opts.hooks, ctx, opts.logger, runId, state, runErr);
     }
   }
 }
+
+/** The abort reason afterRun sees when the consumer closes a stream before it ends. */
+const STREAM_CLOSED = new Error("graph: stream closed by the consumer before the run ended");
 
 /** Build a checkpoint record stamped with the current time. */
 function mkCheckpoint<S>(runId: string, step: number, node: string, state: S, reason: CheckpointReason): Checkpoint<S> {

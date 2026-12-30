@@ -17,6 +17,7 @@ import {
   mergeHooks,
   NodeError,
   RouterError,
+  RunAbortedError,
   START,
 } from "./index.ts";
 
@@ -331,6 +332,67 @@ describe("stream", () => {
     const last = events.at(-1)!;
     expect(last.type).toBe(EventType.Error);
     expect(last.error).toBeInstanceOf(NodeError);
+  });
+});
+
+describe("stream closed early", () => {
+  // A self-looping graph: the run only ends when the consumer stops it.
+  const loop = () =>
+    new Graph<Counter>()
+      .addNode("inc", (s) => ({ ...s, n: s.n + 1 }))
+      .addEdge(START, "inc")
+      .addConditionalEdge("inc", () => "inc")
+      .compile();
+
+  test("afterRun gets an abort error when the consumer breaks out", async () => {
+    let seen: unknown = "afterRun not called";
+    const hooks: Hooks<Counter> = {
+      afterRun: (_c, _id, _s, err) => {
+        seen = err;
+      },
+    };
+    for await (const ev of loop().stream(fresh(), { hooks, maxSteps: 1000 })) {
+      if (ev.type === EventType.NodeEnd && ev.state.n === 3) break;
+    }
+    expect(seen).toBeInstanceOf(RunAbortedError);
+    expect(((seen as RunAbortedError).reason as Error).message).toMatch(/closed by the consumer/);
+  });
+
+  test("afterRun gets the signal's reason when the consumer aborts and breaks", async () => {
+    let seen: unknown;
+    const ac = new AbortController();
+    const reason = new Error("user stopped it");
+    const hooks: Hooks<Counter> = {
+      afterRun: (_c, _id, _s, err) => {
+        seen = err;
+      },
+    };
+    for await (const ev of loop().stream(fresh(), { hooks, signal: ac.signal, maxSteps: 1000 })) {
+      if (ev.type === EventType.NodeEnd && ev.state.n === 2) {
+        ac.abort(reason);
+        break;
+      }
+    }
+    expect(seen).toBeInstanceOf(RunAbortedError);
+    expect((seen as RunAbortedError).reason).toBe(reason);
+  });
+
+  test("afterRun sees success when the consumer breaks at run_end", async () => {
+    let seen: unknown = "afterRun not called";
+    const r = new Graph<Counter>()
+      .addNode("a", (s) => s)
+      .addEdge(START, "a")
+      .addEdge("a", END)
+      .compile();
+    const hooks: Hooks<Counter> = {
+      afterRun: (_c, _id, _s, err) => {
+        seen = err;
+      },
+    };
+    for await (const ev of r.stream(fresh(), { hooks })) {
+      if (ev.type === EventType.RunEnd) break;
+    }
+    expect(seen).toBeUndefined();
   });
 });
 

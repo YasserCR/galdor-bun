@@ -82,8 +82,10 @@ export const DefaultSeparators: readonly string[] = ["\n\n", "\n", ". ", "? ", "
  * Recursive splits text by trying separators in order: if a piece still exceeds
  * `size` after splitting on the first separator, the next separator is applied
  * to it, and so on; the empty separator `""` forces a hard code-point split. The
- * resulting pieces are then packed greedily into chunks up to `size`, carrying
- * `overlap` code points from the end of each finished chunk into the next.
+ * resulting pieces are then packed greedily into chunks of at most `size` code
+ * points. With `overlap > 0`, each chunk after the first starts with up to
+ * `overlap` code points from the end of the previous one; the carried text is
+ * shortened when the full overlap and the next piece would not fit in `size`.
  *
  * @example
  * ```ts
@@ -113,21 +115,27 @@ export class Recursive implements Chunker {
       throw new Error(`chunk: Recursive.overlap must be in [0, size); got ${this.overlap} (size=${this.size})`);
     }
     if (doc.text === "") return [];
-    const pieces = recursiveSplit(doc.text, this.size, this.separators);
+    // Code-point splits leave room for the overlap so the carried tail and the
+    // next piece still fit in size.
+    const pieces = recursiveSplit(doc.text, this.size, this.size - this.overlap, this.separators);
     const merged = mergePieces(pieces, this.size, this.overlap);
     return merged.map((text, i) => withMeta({ id: "", documentId: doc.id, index: i, text }, doc.metadata));
   }
 }
 
-/** Split `text` so every piece is `<= size` code points, descending the separator list. */
-function recursiveSplit(text: string, size: number, seps: readonly string[]): string[] {
+/**
+ * Split `text` so every piece is `<= size` code points, descending the separator
+ * list. A piece that no separator breaks small enough is cut every `step` code
+ * points.
+ */
+function recursiveSplit(text: string, size: number, step: number, seps: readonly string[]): string[] {
   if (runes(text).length <= size) return [text];
-  if (seps.length === 0) return forceSplit(text, size);
+  if (seps.length === 0) return forceSplit(text, step);
   const sep = seps[0]!;
   const rest = seps.slice(1);
   let parts: string[];
   if (sep === "") {
-    parts = forceSplit(text, size);
+    parts = forceSplit(text, step);
   } else {
     const raw = text.split(sep);
     // Re-attach the separator (except after the last part) to keep boundaries readable.
@@ -136,7 +144,7 @@ function recursiveSplit(text: string, size: number, seps: readonly string[]): st
   const out: string[] = [];
   for (const p of parts) {
     if (runes(p).length <= size) out.push(p);
-    else out.push(...recursiveSplit(p, size, rest));
+    else out.push(...recursiveSplit(p, size, step, rest));
   }
   return out;
 }
@@ -149,7 +157,11 @@ function forceSplit(text: string, size: number): string[] {
   return out;
 }
 
-/** Greedily pack pieces into `<= size` chunks, carrying `overlap` code points between them. */
+/**
+ * Greedily pack pieces into `<= size` chunks, carrying up to `overlap` code
+ * points between them. Every piece is at most `size` code points long, so a
+ * shortened tail always leaves room for it.
+ */
 function mergePieces(pieces: string[], size: number, overlap: number): string[] {
   const out: string[] = [];
   let cur = "";
@@ -160,8 +172,9 @@ function mergePieces(pieces: string[], size: number, overlap: number): string[] 
       out.push(cur);
       cur = "";
       curLen = 0;
-      if (overlap > 0) {
-        const tail = tailRunes(out[out.length - 1]!, overlap);
+      const keep = Math.min(overlap, size - pLen);
+      if (keep > 0) {
+        const tail = tailRunes(out[out.length - 1]!, keep);
         cur = tail;
         curLen = runes(tail).length;
       }
